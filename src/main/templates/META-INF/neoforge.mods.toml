@@ -8,7 +8,7 @@ version="${mod_version}"
 displayName="${mod_name}"
 authors="MisterD Modding"
 description='''
-A powerful, organized, and automation-friendly storage mod built for modern Minecraft with NeoForge. Inspired by Real Filing Cabinet by BlueNeenja.
+Real Filing Reborn is a storage mod built around Filing Folders and Filing Cabinets to house them.
 '''
 
 [[dependencies.${mod_id}]]
