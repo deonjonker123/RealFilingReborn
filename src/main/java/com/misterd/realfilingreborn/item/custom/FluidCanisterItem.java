@@ -13,18 +13,23 @@ import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResultHolder;
 import net.minecraft.world.SimpleMenuProvider;
-import net.minecraft.world.entity.player.Player;
-import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.entity.SlotAccess;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.ClickAction;
 import net.minecraft.world.inventory.Slot;
-import net.minecraft.world.item.*;
+import net.minecraft.world.item.BucketItem;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.Fluids;
+import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredRegister;
 
@@ -33,12 +38,12 @@ import java.util.Optional;
 
 public class FluidCanisterItem extends Item {
     public enum CanisterTier {
-        BASE (64_000),
-        COPPER (512_000),
-        IRON (4_096_000),
-        GOLD (32_768_000),
-        DIAMOND (262_144_000),
-        NETHERITE (2_097_152_000);
+        BASE(64_000),
+        COPPER(512_000),
+        IRON(4_096_000),
+        GOLD(32_768_000),
+        DIAMOND(262_144_000),
+        NETHERITE(2_097_152_000);
 
         private final int capacity;
 
@@ -78,7 +83,6 @@ public class FluidCanisterItem extends Item {
     public FluidCanisterItem(CanisterTier tier, Properties properties) {
         super(properties);
         this.tier = tier;
-        properties.component(CANISTER_CONTENTS.value(), new CanisterContents(Optional.empty(), 0));
     }
 
     public int getCapacity() {
@@ -90,6 +94,17 @@ public class FluidCanisterItem extends Item {
             return canister.getCapacity();
         }
         return CanisterTier.BASE.getCapacity();
+    }
+
+    public static CanisterContents contentsOf(ItemStack stack) {
+        return stack.getOrDefault(CANISTER_CONTENTS.value(), CanisterContents.EMPTY);
+    }
+
+    public static FluidStack fluidOf(ItemStack stack) {
+        CanisterContents contents = contentsOf(stack);
+        if (contents.storedFluidId().isEmpty() || contents.amount() <= 0) return FluidStack.EMPTY;
+        Fluid fluid = FluidHelper.getFluidFromId(contents.storedFluidId().get());
+        return fluid == Fluids.EMPTY ? FluidStack.EMPTY : new FluidStack(fluid, contents.amount());
     }
 
     @Override
@@ -128,85 +143,36 @@ public class FluidCanisterItem extends Item {
 
         if (canisterStack.getCount() > 1) {
             ItemStack singleCanister = canisterStack.copyWithCount(1);
-            CanisterContents contents = singleCanister.getOrDefault(CANISTER_CONTENTS.value(), new CanisterContents(Optional.empty(), 0));
-            InteractionResultHolder<ItemStack> result = storeFluid(level, player, singleCanister, offhand, contents);
+            InteractionResultHolder<ItemStack> result = storeFluid(player, singleCanister, offhand, contentsOf(singleCanister));
+            if (!result.getResult().consumesAction()) return InteractionResultHolder.fail(canisterStack);
             canisterStack.shrink(1);
             ItemStack modified = result.getObject();
             if (!player.getInventory().add(modified)) player.drop(modified, false);
             return InteractionResultHolder.success(canisterStack);
         }
 
-        CanisterContents contents = canisterStack.getOrDefault(CANISTER_CONTENTS.value(), new CanisterContents(Optional.empty(), 0));
-        canisterStack.set(CANISTER_CONTENTS.value(), contents);
-        return storeFluid(level, player, canisterStack, offhand, contents);
+        return storeFluid(player, canisterStack, offhand, contentsOf(canisterStack));
     }
 
-    private InteractionResultHolder<ItemStack> extractFluid(Level level, Player player, ItemStack canisterStack, CanisterContents contents) {
-        if (contents == null || contents.storedFluidId().isEmpty() || contents.amount() <= 0) {
-            player.displayClientMessage(Component.translatable("message.realfilingreborn.canister_empty"), true);
-            return InteractionResultHolder.fail(canisterStack);
-        }
-
-        if (contents.amount() < 1000) {
-            player.displayClientMessage(Component.translatable("message.realfilingreborn.not_enough_fluid"), true);
-            return InteractionResultHolder.fail(canisterStack);
-        }
-
-        ResourceLocation fluidId = contents.storedFluidId().get();
-        ItemStack bucketToGive = FluidHelper.getBucketForFluid(fluidId);
-        if (bucketToGive.isEmpty()) {
-            player.displayClientMessage(Component.translatable("message.realfilingreborn.no_bucket_for_fluid"), true);
-            return InteractionResultHolder.fail(canisterStack);
-        }
-
-        boolean bucketRemoved = false;
-        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
-            ItemStack stack = player.getInventory().getItem(i);
-            if (stack.getItem() == Items.BUCKET) {
-                stack.shrink(1);
-                bucketRemoved = true;
-                break;
-            }
-        }
-
-        if (!bucketRemoved) {
-            player.displayClientMessage(Component.translatable("message.realfilingreborn.need_empty_bucket"), true);
-            return InteractionResultHolder.fail(canisterStack);
-        }
-
-        canisterStack.set(CANISTER_CONTENTS.value(),
-                new CanisterContents(contents.storedFluidId(), Math.max(0, contents.amount() - 1000)));
-        if (!player.getInventory().add(bucketToGive)) player.drop(bucketToGive, false);
-        return InteractionResultHolder.success(canisterStack);
-    }
-
-    private InteractionResultHolder<ItemStack> storeFluid(Level level, Player player, ItemStack canisterStack, ItemStack bucketStack, CanisterContents contents) {
+    private InteractionResultHolder<ItemStack> storeFluid(Player player, ItemStack canisterStack, ItemStack bucketStack, CanisterContents contents) {
         if (!(bucketStack.getItem() instanceof BucketItem bucketItem)) return InteractionResultHolder.pass(canisterStack);
 
         Fluid fluid = bucketItem.content;
         if (!FluidHelper.isValidFluid(fluid)) return InteractionResultHolder.pass(canisterStack);
 
         ResourceLocation newFluidId = FluidHelper.getStillFluid(FluidHelper.getFluidId(fluid));
-        ResourceLocation effectiveFluidId;
-
-        if (contents.storedFluidId().isEmpty()) {
-            effectiveFluidId = newFluidId;
-        } else {
-            effectiveFluidId = contents.storedFluidId().get();
-            if (!FluidHelper.areFluidsCompatible(effectiveFluidId, newFluidId)) {
-                player.displayClientMessage(Component.translatable("message.realfilingreborn.wrong_fluid_type", Component.literal(FluidHelper.getFluidDisplayName(effectiveFluidId)).withStyle(ChatFormatting.YELLOW)), true);
-                return InteractionResultHolder.fail(canisterStack);
-            }
+        if (contents.storedFluidId().isPresent() && !FluidHelper.areFluidsCompatible(contents.storedFluidId().get(), newFluidId)) {
+            player.displayClientMessage(Component.translatable("message.realfilingreborn.wrong_fluid_type", Component.literal(FluidHelper.getFluidDisplayName(contents.storedFluidId().get())).withStyle(ChatFormatting.YELLOW)), true);
+            return InteractionResultHolder.fail(canisterStack);
         }
 
-        int toAdd = 1000;
-        if (getCapacity() - contents.amount() < toAdd) {
+        if (getCapacity() - contents.amount() < 1000) {
             player.displayClientMessage(Component.translatable("message.realfilingreborn.canister_full"), true);
             return InteractionResultHolder.fail(canisterStack);
         }
 
         canisterStack.set(CANISTER_CONTENTS.value(),
-                new CanisterContents(Optional.of(effectiveFluidId), contents.amount() + toAdd));
+                new CanisterContents(Optional.of(contents.storedFluidId().orElse(newFluidId)), contents.amount() + 1000));
         bucketStack.shrink(1);
         ItemStack emptyBucket = new ItemStack(Items.BUCKET);
         if (!player.getInventory().add(emptyBucket)) player.drop(emptyBucket, false);
@@ -219,7 +185,7 @@ public class FluidCanisterItem extends Item {
         if (!(carried.getItem() instanceof BucketItem bucketItem)) return false;
 
         boolean server = !player.level().isClientSide();
-        CanisterContents contents = canisterStack.getOrDefault(CANISTER_CONTENTS.value(), new CanisterContents(Optional.empty(), 0));
+        CanisterContents contents = contentsOf(canisterStack);
 
         if (bucketItem.content == Fluids.EMPTY) {
             if (contents.storedFluidId().isEmpty() || contents.amount() < 1000) {
@@ -274,8 +240,8 @@ public class FluidCanisterItem extends Item {
 
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
-        CanisterContents contents = stack.get(CANISTER_CONTENTS.value());
-        if (contents != null && contents.storedFluidId().isPresent()) {
+        CanisterContents contents = contentsOf(stack);
+        if (contents.storedFluidId().isPresent()) {
             String fluidName = FluidHelper.getFluidDisplayName(contents.storedFluidId().get());
             tooltip.add(Component.translatable("tooltip.realfilingreborn.stored_fluid", Component.literal(fluidName).withStyle(ChatFormatting.AQUA))
                     .withStyle(ChatFormatting.GRAY));
@@ -305,5 +271,7 @@ public class FluidCanisterItem extends Item {
         super.appendHoverText(stack, context, tooltip, flag);
     }
 
-    public record CanisterContents(Optional<ResourceLocation> storedFluidId, int amount) {}
+    public record CanisterContents(Optional<ResourceLocation> storedFluidId, int amount) {
+        public static final CanisterContents EMPTY = new CanisterContents(Optional.empty(), 0);
+    }
 }

@@ -13,29 +13,20 @@ import com.misterd.realfilingreborn.item.custom.FilingFolderItem;
 import com.misterd.realfilingreborn.item.custom.FluidCanisterItem;
 import com.misterd.realfilingreborn.recipe.RFRRecipes;
 import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.ModContainer;
+import net.neoforged.fml.ModList;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
-import org.slf4j.Logger;
-
-import com.mojang.logging.LogUtils;
-
-import net.neoforged.bus.api.IEventBus;
-import net.neoforged.fml.ModList;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.Mod;
-import net.neoforged.fml.ModContainer;
-import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
-import net.neoforged.neoforge.common.NeoForge;
-import net.neoforged.neoforge.event.server.ServerStartingEvent;
 
 @Mod(RealFilingReborn.MODID)
 public class RealFilingReborn {
     public static final String MODID = "realfilingreborn";
 
     public RealFilingReborn(IEventBus modEventBus, ModContainer modContainer) {
-        modEventBus.addListener(this::commonSetup);
-
         RFRBlocks.register(modEventBus);
         RFRItems.register(modEventBus);
         RFRCreativeTab.register(modEventBus);
@@ -52,9 +43,6 @@ public class RealFilingReborn {
         FluidCanisterItem.DATA_COMPONENTS.register(modEventBus);
 
         Config.register(modContainer);
-    }
-
-    private void commonSetup(FMLCommonSetupEvent event) {
     }
 
     @EventBusSubscriber(modid = MODID, value = Dist.CLIENT)

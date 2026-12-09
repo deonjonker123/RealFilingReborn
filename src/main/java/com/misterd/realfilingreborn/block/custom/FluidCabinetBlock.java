@@ -87,7 +87,7 @@ public class FluidCabinetBlock extends BaseEntityBlock {
         if (state.getBlock() != newState.getBlock()) {
             if (level.getBlockEntity(pos) instanceof FluidCabinetBlockEntity cabinet) {
                 BlockPos controllerPos = cabinet.getControllerPos();
-                if (controllerPos != null && level.getBlockEntity(controllerPos) instanceof FilingIndexBlockEntity index) {
+                if (controllerPos != null && level.isLoaded(controllerPos) && level.getBlockEntity(controllerPos) instanceof FilingIndexBlockEntity index) {
                     index.removeCabinet(pos);
                 }
                 cabinet.drops();

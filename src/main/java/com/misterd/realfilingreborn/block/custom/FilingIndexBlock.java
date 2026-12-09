@@ -89,19 +89,6 @@ public class FilingIndexBlock extends BaseEntityBlock {
         }
     }
 
-    public static void updateConnectedState(Level level, BlockPos pos) {
-        if (level.isClientSide()) return;
-
-        BlockState currentState = level.getBlockState(pos);
-        if (!(currentState.getBlock() instanceof FilingIndexBlock)) return;
-        if (!(level.getBlockEntity(pos) instanceof FilingIndexBlockEntity index)) return;
-
-        boolean hasConnections = index.getLinkedCabinetCount() > 0;
-        if (hasConnections != currentState.getValue(CONNECTED)) {
-            level.setBlock(pos, currentState.setValue(CONNECTED, hasConnections), 3);
-        }
-    }
-
     @Override
     public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean movedByPiston) {
         if (state.getBlock() != newState.getBlock()) {

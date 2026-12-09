@@ -8,6 +8,7 @@ import com.misterd.realfilingreborn.capability.FilingIndexItemHandler;
 import com.misterd.realfilingreborn.gui.custom.FilingIndexMenu;
 import com.misterd.realfilingreborn.item.custom.DiamondRangeUpgradeItem;
 import com.misterd.realfilingreborn.item.custom.FilingFolderItem;
+import com.misterd.realfilingreborn.item.custom.FluidCanisterItem;
 import com.misterd.realfilingreborn.item.custom.IronRangeUpgradeItem;
 import com.misterd.realfilingreborn.item.custom.NetheriteRangeUpgradeItem;
 import net.minecraft.core.BlockPos;
@@ -16,11 +17,15 @@ import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.LongTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.TickTask;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Containers;
 import net.minecraft.world.MenuProvider;
 import net.minecraft.world.SimpleContainer;
@@ -30,24 +35,38 @@ import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler;
 import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemStackHandler;
 
 import javax.annotation.Nullable;
-import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 public class FilingIndexBlockEntity extends BlockEntity implements MenuProvider {
     public record FolderRef(BlockPos cabinetPos, int slot, int count, int capacity) {}
+
+    public record TankRef(BlockPos cabinetPos, int slot, FluidStack fluid, int capacity) {}
+
     private final LinkedHashMap<ResourceLocation, List<FolderRef>> itemIndex = new LinkedHashMap<>();
     private final List<Map.Entry<ResourceLocation, FolderRef>> indexEntries = new ArrayList<>();
-    private boolean itemIndexDirty = true;
-    private final Set<BlockPos> pendingFlush = Collections.synchronizedSet(new LinkedHashSet<>());
-    private boolean flushScheduled = false;
+    private final List<TankRef> fluidTanks = new ArrayList<>();
     private final Set<BlockPos> linkedCabinets = new LinkedHashSet<>();
-    private final ReentrantReadWriteLock cabinetLock = new ReentrantReadWriteLock();
+    private final Set<BlockPos> pendingFlush = new LinkedHashSet<>();
+    private final FilingIndexItemHandler itemHandler = new FilingIndexItemHandler(this);
+    private final FilingIndexFluidHandler fluidHandler = new FilingIndexFluidHandler(this);
+    private boolean itemIndexDirty = true;
+    private boolean tickScheduled = false;
+    private long lastDepositTime = -100L;
+    @Nullable
+    private UUID lastDepositPlayer;
 
     public final ItemStackHandler inventory = new ItemStackHandler(1) {
         @Override
@@ -57,28 +76,12 @@ public class FilingIndexBlockEntity extends BlockEntity implements MenuProvider 
 
         @Override
         protected void onContentsChanged(int slot) {
-            clearRangeCache();
             setChanged();
             itemIndexDirty = true;
-            invalidateHandlerRangeCaches();
-            if (level != null && !level.isClientSide()) {
-                scheduleBlockUpdate();
-            }
+            scheduleTick();
+            syncToClient();
         }
     };
-
-    private final Map<BlockPos, Boolean> rangeCache = new ConcurrentHashMap<>();
-    private long lastRangeCacheTime = 0L;
-    private int lastKnownRange = -1;
-    private static final long RANGE_CACHE_DURATION_MS = 2000L;
-    private static final int MAX_HANDLER_CACHE_SIZE = 8;
-    private final Map<Direction, IItemHandler> handlers = new HashMap<>();
-    private final Map<Direction, IFluidHandler> fluidHandlers = new HashMap<>();
-    private long lastUpdateTime = 0L;
-    private static final long MIN_UPDATE_INTERVAL_MS = 100L;
-    private boolean updateScheduled = false;
-    private long lastDepositTime = -100L;
-    private UUID lastDepositPlayer;
 
     public FilingIndexBlockEntity(BlockPos pos, BlockState blockState) {
         super(RFRBlockEntities.FILING_INDEX_BE.get(), pos, blockState);
@@ -91,136 +94,148 @@ public class FilingIndexBlockEntity extends BlockEntity implements MenuProvider 
         return doubleClick;
     }
 
-    public void scheduleFlush(BlockPos cabinetPos) {
-        pendingFlush.add(cabinetPos);
-        if (!flushScheduled && level != null && !level.isClientSide()) {
-            flushScheduled = true;
-            level.scheduleTick(getBlockPos(), getBlockState().getBlock(), 1);
+    @Override
+    public void onLoad() {
+        super.onLoad();
+        if (level instanceof ServerLevel serverLevel) {
+            MinecraftServer server = serverLevel.getServer();
+            server.tell(new TickTask(server.getTickCount() + 1, () -> {
+                if (isRemoved()) return;
+                itemIndexDirty = true;
+                scheduleTick();
+            }));
         }
     }
 
-    public void scheduleFlush() {
-        if (!flushScheduled && level != null && !level.isClientSide()) {
-            flushScheduled = true;
-            itemIndexDirty = true;
-            level.scheduleTick(getBlockPos(), getBlockState().getBlock(), 1);
-        }
+    public void scheduleFlush(BlockPos cabinetPos) {
+        if (level == null || level.isClientSide()) return;
+        pendingFlush.add(cabinetPos.immutable());
+        scheduleTick();
+    }
+
+    private void scheduleTick() {
+        if (tickScheduled || level == null || level.isClientSide()) return;
+        tickScheduled = true;
+        level.scheduleTick(worldPosition, getBlockState().getBlock(), 1);
     }
 
     public void performScheduledUpdate() {
-        flushScheduled = false;
-
+        tickScheduled = false;
+        if (level == null || level.isClientSide()) return;
         if (itemIndexDirty) {
-            rebuildItemIndex();
+            pendingFlush.clear();
+            rebuild();
         } else if (!pendingFlush.isEmpty()) {
-            Set<BlockPos> toFlush;
-            synchronized (pendingFlush) {
-                toFlush = new LinkedHashSet<>(pendingFlush);
-                pendingFlush.clear();
+            for (BlockPos pos : pendingFlush) {
+                patchCabinet(pos);
             }
-            for (BlockPos cabinetPos : toFlush) {
-                patchCabinetInIndex(cabinetPos);
-            }
+            pendingFlush.clear();
             rebuildIndexEntries();
+            rebuildFluidTanks();
         }
-
-        refreshHandlerSnapshots();
-
-        if (updateScheduled) {
-            updateScheduled = false;
-            updateConnectedStateImmediate();
-        }
-
-        scheduleBlockUpdate();
+        updateConnectedState();
     }
 
-    private void rebuildItemIndex() {
+    private void ensureIndex() {
+        if (itemIndexDirty && level != null && !level.isClientSide()) rebuild();
+    }
+
+    private void rebuild() {
         itemIndex.clear();
-        cabinetLock.readLock().lock();
-        try {
-            for (BlockPos cabinetPos : linkedCabinets) {
-                if (!isInRange(cabinetPos)) continue;
-                if (!(level.getBlockEntity(cabinetPos) instanceof FilingCabinetBlockEntity cabinet)) continue;
-                if (!cabinet.isLinkedToController()) continue;
-                readCabinetIntoIndex(cabinet, cabinetPos);
-                cabinet.sendUpdatePacket();
+        boolean pruned = false;
+        for (BlockPos pos : List.copyOf(linkedCabinets)) {
+            if (!level.isLoaded(pos)) continue;
+            if (!(level.getBlockEntity(pos) instanceof LinkableCabinet cabinet) || !worldPosition.equals(cabinet.getControllerPos())) {
+                linkedCabinets.remove(pos);
+                pruned = true;
+            } else if (cabinet instanceof FilingCabinetBlockEntity filing && isInRange(pos)) {
+                readCabinet(filing, pos);
             }
-        } finally {
-            cabinetLock.readLock().unlock();
         }
-        pendingFlush.clear();
         itemIndexDirty = false;
         rebuildIndexEntries();
+        rebuildFluidTanks();
+        if (pruned) {
+            setChanged();
+            syncToClient();
+        }
     }
 
-    private void patchCabinetInIndex(BlockPos cabinetPos) {
-        if (!(level.getBlockEntity(cabinetPos) instanceof FilingCabinetBlockEntity cabinet)) return;
-        if (!cabinet.isLinkedToController()) return;
-        itemIndex.values().forEach(refs -> refs.removeIf(r -> r.cabinetPos().equals(cabinetPos)));
+    private void patchCabinet(BlockPos pos) {
+        for (List<FolderRef> refs : itemIndex.values()) {
+            refs.removeIf(ref -> ref.cabinetPos().equals(pos));
+        }
         itemIndex.values().removeIf(List::isEmpty);
-        if (isInRange(cabinetPos)) readCabinetIntoIndex(cabinet, cabinetPos);
-        cabinet.sendUpdatePacket();
+        FilingCabinetBlockEntity cabinet = getLinkedCabinet(pos, FilingCabinetBlockEntity.class);
+        if (cabinet != null) readCabinet(cabinet, pos);
     }
 
-    private void readCabinetIntoIndex(FilingCabinetBlockEntity cabinet, BlockPos cabinetPos) {
+    private void readCabinet(FilingCabinetBlockEntity cabinet, BlockPos pos) {
         for (int i = 0; i < cabinet.inventory.getSlots(); i++) {
             ItemStack folder = cabinet.inventory.getStackInSlot(i);
-            if (!(folder.getItem() instanceof FilingFolderItem ff)) continue;
-            FilingFolderItem.FolderContents contents = folder.get(FilingFolderItem.FOLDER_CONTENTS.value());
-            if (contents == null || contents.storedItemId().isEmpty()) continue;
-            ResourceLocation itemId = contents.storedItemId().get();
-            itemIndex.computeIfAbsent(itemId, k -> new ArrayList<>())
-                    .add(new FolderRef(cabinetPos, i, contents.count(), ff.getCapacity()));
+            if (!(folder.getItem() instanceof FilingFolderItem folderItem)) continue;
+            FilingFolderItem.FolderContents contents = FilingFolderItem.contentsOf(folder);
+            if (contents.storedItemId().isEmpty()) continue;
+            itemIndex.computeIfAbsent(contents.storedItemId().get(), k -> new ArrayList<>())
+                    .add(new FolderRef(pos, i, contents.count(), folderItem.getCapacity()));
         }
     }
 
     private void rebuildIndexEntries() {
         indexEntries.clear();
-        for (Map.Entry<ResourceLocation, List<FolderRef>> e : itemIndex.entrySet()) {
-            List<FolderRef> refs = e.getValue();
-            long count = 0, capacity = 0;
+        for (Map.Entry<ResourceLocation, List<FolderRef>> entry : itemIndex.entrySet()) {
+            List<FolderRef> refs = entry.getValue();
+            long count = 0;
+            long capacity = 0;
             for (FolderRef ref : refs) {
                 count += ref.count();
                 capacity += ref.capacity();
             }
             FolderRef total = new FolderRef(refs.get(0).cabinetPos(), refs.get(0).slot(),
                     (int) Math.min(count, Integer.MAX_VALUE), (int) Math.min(capacity, Integer.MAX_VALUE));
-            indexEntries.add(Map.entry(e.getKey(), total));
+            indexEntries.add(Map.entry(entry.getKey(), total));
         }
+    }
+
+    private void rebuildFluidTanks() {
+        fluidTanks.clear();
+        for (BlockPos pos : linkedCabinets) {
+            FluidCabinetBlockEntity cabinet = getLinkedCabinet(pos, FluidCabinetBlockEntity.class);
+            if (cabinet == null) continue;
+            for (int slot = 0; slot < cabinet.inventory.getSlots(); slot++) {
+                ItemStack stack = cabinet.inventory.getStackInSlot(slot);
+                if (!(stack.getItem() instanceof FluidCanisterItem canister)) continue;
+                fluidTanks.add(new TankRef(pos, slot, FluidCanisterItem.fluidOf(stack), canister.getCapacity()));
+            }
+        }
+    }
+
+    @Nullable
+    public <T extends BlockEntity> T getLinkedCabinet(BlockPos pos, Class<T> type) {
+        if (level == null || !linkedCabinets.contains(pos) || !isInRange(pos) || !level.isLoaded(pos)) return null;
+        BlockEntity be = level.getBlockEntity(pos);
+        if (!type.isInstance(be) || !(be instanceof LinkableCabinet cabinet) || !worldPosition.equals(cabinet.getControllerPos())) return null;
+        return type.cast(be);
     }
 
     public List<Map.Entry<ResourceLocation, FolderRef>> getIndexEntries() {
-        if (itemIndexDirty) rebuildItemIndex();
+        ensureIndex();
         return indexEntries;
     }
 
-    public int getIndexSize() {
-        if (itemIndexDirty) rebuildItemIndex();
-        return indexEntries.size();
-    }
-
     public List<FolderRef> getFolderRefs(ResourceLocation itemId) {
-        if (itemIndexDirty) rebuildItemIndex();
+        ensureIndex();
         return itemIndex.getOrDefault(itemId, List.of());
     }
 
-    public boolean isInRange(BlockPos cabinetPos) {
-        int currentRange = getRange();
-        long currentTime = System.currentTimeMillis();
-        if (currentRange != lastKnownRange || currentTime - lastRangeCacheTime > RANGE_CACHE_DURATION_MS) {
-            clearRangeCache();
-            lastKnownRange = currentRange;
-            lastRangeCacheTime = currentTime;
-        }
-        return rangeCache.computeIfAbsent(cabinetPos, pos -> {
-            double rangeSq = (double) currentRange * currentRange;
-            return getBlockPos().distSqr(pos) <= rangeSq;
-        });
+    public List<TankRef> getFluidTanks() {
+        ensureIndex();
+        return fluidTanks;
     }
 
-    private void clearRangeCache() {
-        rangeCache.clear();
-        lastRangeCacheTime = 0L;
+    public boolean isInRange(BlockPos pos) {
+        int range = getRange();
+        return worldPosition.distSqr(pos) <= (double) range * range;
     }
 
     public int getRange() {
@@ -231,211 +246,75 @@ public class FilingIndexBlockEntity extends BlockEntity implements MenuProvider 
         return Config.getFilingIndexBaseRange();
     }
 
-    public void addCabinet(BlockPos cabinetPos) {
-        cabinetLock.writeLock().lock();
-        try {
-            boolean wasEmpty = linkedCabinets.isEmpty();
-            if (linkedCabinets.add(cabinetPos)) {
-                clearRangeCache();
-                itemIndexDirty = true;
-                setChanged();
-                if (level != null && !level.isClientSide()) {
-                    scheduleBlockUpdate();
-                    if (wasEmpty) scheduleConnectedStateUpdate();
-                }
-            }
-        } finally {
-            cabinetLock.writeLock().unlock();
-        }
+    public boolean isLinked(BlockPos pos) {
+        return linkedCabinets.contains(pos);
     }
 
-    public void removeCabinet(BlockPos cabinetPos) {
-        cabinetLock.writeLock().lock();
-        try {
-            if (linkedCabinets.remove(cabinetPos)) {
-                clearRangeCache();
-                itemIndexDirty = true;
-                setChanged();
-                if (level != null && !level.isClientSide()) {
-                    scheduleBlockUpdate();
-                    if (linkedCabinets.isEmpty()) scheduleConnectedStateUpdate();
-                }
-            }
-        } finally {
-            cabinetLock.writeLock().unlock();
-        }
+    public void addCabinet(BlockPos pos) {
+        if (!linkedCabinets.add(pos.immutable())) return;
+        setChanged();
+        syncToClient();
+        scheduleFlush(pos);
     }
 
-    public void addCabinets(Set<BlockPos> cabinets) {
-        if (cabinets.isEmpty()) return;
-        cabinetLock.writeLock().lock();
-        try {
-            boolean wasEmpty = linkedCabinets.isEmpty();
-            boolean changed = false;
-            for (BlockPos cabinet : cabinets) {
-                if (linkedCabinets.add(cabinet)) changed = true;
-            }
-            if (changed) {
-                clearRangeCache();
-                itemIndexDirty = true;
-                setChanged();
-                if (level != null && !level.isClientSide()) {
-                    scheduleBlockUpdate();
-                    if (wasEmpty && !linkedCabinets.isEmpty()) scheduleConnectedStateUpdate();
-                }
-            }
-        } finally {
-            cabinetLock.writeLock().unlock();
-        }
-    }
-
-    public void removeCabinets(Set<BlockPos> cabinets) {
-        if (cabinets.isEmpty()) return;
-        cabinetLock.writeLock().lock();
-        try {
-            boolean hadCabinets = !linkedCabinets.isEmpty();
-            if (linkedCabinets.removeAll(cabinets)) {
-                clearRangeCache();
-                itemIndexDirty = true;
-                setChanged();
-                if (level != null && !level.isClientSide()) {
-                    scheduleBlockUpdate();
-                    if (hadCabinets && linkedCabinets.isEmpty()) scheduleConnectedStateUpdate();
-                }
-            }
-        } finally {
-            cabinetLock.writeLock().unlock();
-        }
-    }
-
-    public boolean removeCabinetAt(BlockPos cabinetPos) {
-        cabinetLock.writeLock().lock();
-        try {
-            if (!linkedCabinets.remove(cabinetPos)) return false;
-            clearRangeCache();
-            itemIndexDirty = true;
-            if (level != null && !level.isClientSide()) {
-                clearControllerPos(cabinetPos);
-                scheduleBlockUpdate();
-                if (linkedCabinets.isEmpty()) scheduleConnectedStateUpdate();
-            }
-            setChanged();
-            return true;
-        } finally {
-            cabinetLock.writeLock().unlock();
-        }
+    public void removeCabinet(BlockPos pos) {
+        if (!linkedCabinets.remove(pos)) return;
+        setChanged();
+        syncToClient();
+        scheduleFlush(pos);
     }
 
     public void clearAllLinkedCabinets() {
-        cabinetLock.writeLock().lock();
-        try {
-            if (level != null && !level.isClientSide()) {
-                linkedCabinets.forEach(this::clearControllerPos);
+        if (level != null && !level.isClientSide()) {
+            for (BlockPos pos : linkedCabinets) {
+                if (level.isLoaded(pos) && level.getBlockEntity(pos) instanceof LinkableCabinet cabinet
+                        && worldPosition.equals(cabinet.getControllerPos())) {
+                    cabinet.clearControllerPos();
+                }
             }
-            boolean hadCabinets = !linkedCabinets.isEmpty();
-            linkedCabinets.clear();
-            clearRangeCache();
-            itemIndexDirty = true;
-            setChanged();
-            if (hadCabinets && level != null && !level.isClientSide()) {
-                scheduleConnectedStateUpdate();
-            }
-        } finally {
-            cabinetLock.writeLock().unlock();
         }
-    }
-
-    private void clearControllerPos(BlockPos cabinetPos) {
-        BlockEntity be = level.getBlockEntity(cabinetPos);
-        if (be instanceof FilingCabinetBlockEntity cabinet) {
-            cabinet.clearControllerPos();
-        } else if (be instanceof FluidCabinetBlockEntity fluidCabinet) {
-            fluidCabinet.clearControllerPos();
-        }
+        linkedCabinets.clear();
+        itemIndex.clear();
+        indexEntries.clear();
+        fluidTanks.clear();
+        pendingFlush.clear();
+        setChanged();
     }
 
     public Set<BlockPos> getLinkedCabinets() {
-        cabinetLock.readLock().lock();
-        try {
-            return new LinkedHashSet<>(linkedCabinets);
-        } finally {
-            cabinetLock.readLock().unlock();
-        }
+        return Collections.unmodifiableSet(linkedCabinets);
     }
 
     public int getLinkedCabinetCount() {
-        cabinetLock.readLock().lock();
-        try {
-            return linkedCabinets.size();
-        } finally {
-            cabinetLock.readLock().unlock();
-        }
+        return linkedCabinets.size();
     }
 
     @Nullable
     public IItemHandler getCapabilityHandler(@Nullable Direction side) {
-        if (handlers.size() > MAX_HANDLER_CACHE_SIZE) handlers.clear();
-        return handlers.computeIfAbsent(side != null ? side : Direction.UP, s -> new FilingIndexItemHandler(this));
+        return itemHandler;
     }
 
     @Nullable
     public IFluidHandler getFluidCapabilityHandler(@Nullable Direction side) {
-        if (fluidHandlers.size() > MAX_HANDLER_CACHE_SIZE) fluidHandlers.clear();
-        return fluidHandlers.computeIfAbsent(side != null ? side : Direction.UP, s -> new FilingIndexFluidHandler(this));
+        return fluidHandler;
     }
 
-    private void refreshHandlerSnapshots() {
-        for (IItemHandler h : handlers.values()) {
-            if (h instanceof FilingIndexItemHandler fh) fh.refreshSnapshot();
-        }
-        for (IFluidHandler h : fluidHandlers.values()) {
-            if (h instanceof FilingIndexFluidHandler fh) fh.refreshSnapshot();
-        }
-    }
-
-    private void invalidateHandlerRangeCaches() {
-        for (IFluidHandler h : fluidHandlers.values()) {
-            if (h instanceof FilingIndexFluidHandler fh) fh.invalidateRangeCache();
+    private void updateConnectedState() {
+        BlockState state = getBlockState();
+        if (!(state.getBlock() instanceof FilingIndexBlock)) return;
+        boolean connected = !linkedCabinets.isEmpty();
+        if (state.getValue(FilingIndexBlock.CONNECTED) != connected) {
+            level.setBlock(worldPosition, state.setValue(FilingIndexBlock.CONNECTED, connected), 3);
         }
     }
 
-    private void scheduleBlockUpdate() {
-        long currentTime = System.currentTimeMillis();
-        if (currentTime - lastUpdateTime > MIN_UPDATE_INTERVAL_MS) {
-            level.sendBlockUpdated(getBlockPos(), getBlockState(), getBlockState(), 3);
-            lastUpdateTime = currentTime;
-        }
-    }
-
-    private void scheduleConnectedStateUpdate() {
-        if (!updateScheduled && level != null && !level.isClientSide()) {
-            updateScheduled = true;
-            level.scheduleTick(getBlockPos(), getBlockState().getBlock(), 1);
-        }
-    }
-
-    public void updateConnectedState() {
-        scheduleConnectedStateUpdate();
-    }
-
-    private void updateConnectedStateImmediate() {
-        if (level == null || level.isClientSide()) return;
-        BlockState currentState = getBlockState();
-        if (!(currentState.getBlock() instanceof FilingIndexBlock)) return;
-
-        cabinetLock.readLock().lock();
-        try {
-            boolean hasConnections = !linkedCabinets.isEmpty();
-            if (hasConnections != currentState.getValue(FilingIndexBlock.CONNECTED)) {
-                level.setBlock(getBlockPos(), currentState.setValue(FilingIndexBlock.CONNECTED, hasConnections), 3);
-            }
-        } finally {
-            cabinetLock.readLock().unlock();
+    private void syncToClient() {
+        if (level != null && !level.isClientSide()) {
+            level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 2);
         }
     }
 
     public void drops() {
-        clearAllLinkedCabinets();
         SimpleContainer inv = new SimpleContainer(inventory.getSlots());
         for (int i = 0; i < inventory.getSlots(); i++) {
             inv.setItem(i, inventory.getStackInSlot(i));
@@ -447,36 +326,23 @@ public class FilingIndexBlockEntity extends BlockEntity implements MenuProvider 
     protected void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.saveAdditional(tag, registries);
         tag.put("inventory", inventory.serializeNBT(registries));
-        cabinetLock.readLock().lock();
-        try {
-            ListTag cabinetList = new ListTag();
-            for (BlockPos cabinetPos : linkedCabinets) {
-                cabinetList.add(LongTag.valueOf(cabinetPos.asLong()));
-            }
-            tag.put("linkedCabinets", cabinetList);
-        } finally {
-            cabinetLock.readLock().unlock();
+        ListTag cabinetList = new ListTag();
+        for (BlockPos pos : linkedCabinets) {
+            cabinetList.add(LongTag.valueOf(pos.asLong()));
         }
+        tag.put("linkedCabinets", cabinetList);
     }
 
     @Override
     protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
         inventory.deserializeNBT(registries, tag.getCompound("inventory"));
-        cabinetLock.writeLock().lock();
-        try {
-            linkedCabinets.clear();
-            clearRangeCache();
-            if (tag.contains("linkedCabinets")) {
-                ListTag cabinetList = tag.getList("linkedCabinets", 4);
-                for (int i = 0; i < cabinetList.size(); i++) {
-                    linkedCabinets.add(BlockPos.of(((LongTag) cabinetList.get(i)).getAsLong()));
-                }
-            }
-            itemIndexDirty = true;
-        } finally {
-            cabinetLock.writeLock().unlock();
+        linkedCabinets.clear();
+        ListTag cabinetList = tag.getList("linkedCabinets", Tag.TAG_LONG);
+        for (int i = 0; i < cabinetList.size(); i++) {
+            linkedCabinets.add(BlockPos.of(((LongTag) cabinetList.get(i)).getAsLong()));
         }
+        itemIndexDirty = true;
     }
 
     @Override

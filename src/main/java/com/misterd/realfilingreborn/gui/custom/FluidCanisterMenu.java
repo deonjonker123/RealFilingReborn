@@ -10,11 +10,11 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.BucketItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.level.material.Fluid;
 import net.neoforged.neoforge.items.ItemStackHandler;
 import net.neoforged.neoforge.items.SlotItemHandler;
 
@@ -43,10 +43,8 @@ public class FluidCanisterMenu extends AbstractContainerMenu {
             @Override
             public boolean isItemValid(int slot, ItemStack stack) {
                 if (!(stack.getItem() instanceof BucketItem bucket) || bucket.content == null || !FluidHelper.isValidFluid(bucket.content)) return false;
-                ItemStack canister = getCanister();
-                if (canister.isEmpty()) return true;
-                FluidCanisterItem.CanisterContents contents = canister.get(FluidCanisterItem.CANISTER_CONTENTS.value());
-                if (contents == null || contents.storedFluidId().isEmpty()) return true;
+                FluidCanisterItem.CanisterContents contents = FluidCanisterItem.contentsOf(getCanister());
+                if (contents.storedFluidId().isEmpty()) return true;
                 ResourceLocation placedFluidId = FluidHelper.getStillFluid(FluidHelper.getFluidId(bucket.content));
                 return FluidHelper.areFluidsCompatible(contents.storedFluidId().get(), placedFluidId);
             }
@@ -91,55 +89,35 @@ public class FluidCanisterMenu extends AbstractContainerMenu {
 
     private void updateCanisterAssignment() {
         ItemStack canister = getCanister();
-        if (canister.isEmpty()) return;
+        if (!(canister.getItem() instanceof FluidCanisterItem canisterItem)) return;
 
         ItemStack assignedBucket = assignmentInventory.getStackInSlot(0);
-        if (assignedBucket.isEmpty() || !(assignedBucket.getItem() instanceof BucketItem bucket)) return;
+        if (!(assignedBucket.getItem() instanceof BucketItem bucket) || !FluidHelper.isValidFluid(bucket.content)) return;
 
-        Fluid fluid = bucket.content;
-        if (!FluidHelper.isValidFluid(fluid)) return;
+        FluidCanisterItem.CanisterContents contents = FluidCanisterItem.contentsOf(canister);
+        ResourceLocation fluidId = FluidHelper.getStillFluid(FluidHelper.getFluidId(bucket.content));
+        if (contents.storedFluidId().isPresent() && !FluidHelper.areFluidsCompatible(contents.storedFluidId().get(), fluidId)) return;
+        if (canisterItem.getCapacity() - contents.amount() < 1000) return;
 
-        FluidCanisterItem.CanisterContents contents = canister.get(FluidCanisterItem.CANISTER_CONTENTS.value());
-        ResourceLocation fluidId = FluidHelper.getStillFluid(FluidHelper.getFluidId(fluid));
-
-        if (contents == null || contents.storedFluidId().isEmpty()) {
-            int remainderCount = canister.getCount() - 1;
-            ItemStack remainder = remainderCount > 0 ? canister.copyWithCount(remainderCount) : ItemStack.EMPTY;
-
-            ItemStack singleCanister = canister.copyWithCount(1);
-            singleCanister.set(FluidCanisterItem.CANISTER_CONTENTS.value(),
-                    new FluidCanisterItem.CanisterContents(Optional.of(fluidId), 1000));
-
-            playerInventory.setItem(canisterSlot, singleCanister);
-
-            if (!remainder.isEmpty()) {
-                if (!playerInventory.player.level().isClientSide()) {
-                    playerInventory.player.drop(remainder, false);
-                }
-            }
-
-            assignmentInventory.setStackInSlot(0, new ItemStack(Items.BUCKET));
-        } else {
-            if (!FluidHelper.areFluidsCompatible(contents.storedFluidId().get(), fluidId)) return;
-
-            int capacity = FluidCanisterItem.getCapacity(canister);
-            int toAdd = Math.min(1000, capacity - contents.amount());
-            if (toAdd < 1000) return;
-
-            canister = getSingleCanister();
-            canister.set(FluidCanisterItem.CANISTER_CONTENTS.value(),
-                    new FluidCanisterItem.CanisterContents(contents.storedFluidId(), contents.amount() + toAdd));
-            assignmentInventory.setStackInSlot(0, new ItemStack(Items.BUCKET));
-        }
+        ItemStack single = getSingleCanister();
+        single.set(FluidCanisterItem.CANISTER_CONTENTS.value(),
+                new FluidCanisterItem.CanisterContents(Optional.of(contents.storedFluidId().orElse(fluidId)), contents.amount() + 1000));
+        assignmentInventory.setStackInSlot(0, new ItemStack(Items.BUCKET));
 
         playerInventory.setChanged();
         broadcastChanges();
     }
 
     @Override
+    public void clicked(int slotId, int button, ClickType clickType, Player player) {
+        if (clickType == ClickType.SWAP && button == canisterSlot) return;
+        super.clicked(slotId, button, clickType, player);
+    }
+
+    @Override
     public ItemStack quickMoveStack(Player player, int index) {
         Slot slot = this.slots.get(index);
-        if (slot == null || !slot.hasItem()) return ItemStack.EMPTY;
+        if (slot == null || !slot.hasItem() || !slot.mayPickup(player)) return ItemStack.EMPTY;
 
         ItemStack stack = slot.getItem();
         ItemStack copy = stack.copy();
@@ -161,11 +139,8 @@ public class FluidCanisterMenu extends AbstractContainerMenu {
     }
 
     public Component getAssignedFluidText() {
-        ItemStack canister = getCanister();
-        if (canister.isEmpty()) return null;
-
-        FluidCanisterItem.CanisterContents contents = canister.get(FluidCanisterItem.CANISTER_CONTENTS.value());
-        if (contents == null || contents.storedFluidId().isEmpty()) return null;
+        FluidCanisterItem.CanisterContents contents = FluidCanisterItem.contentsOf(getCanister());
+        if (contents.storedFluidId().isEmpty()) return null;
 
         String fluidName = FluidHelper.getFluidDisplayName(contents.storedFluidId().get());
         return Component.translatable("gui.realfilingreborn.assigned_fluid",
@@ -174,10 +149,8 @@ public class FluidCanisterMenu extends AbstractContainerMenu {
 
     public Component getCurrentCountText() {
         ItemStack canister = getCanister();
-        if (canister.isEmpty()) return null;
-
-        FluidCanisterItem.CanisterContents contents = canister.get(FluidCanisterItem.CANISTER_CONTENTS.value());
-        if (contents == null || contents.storedFluidId().isEmpty()) return null;
+        FluidCanisterItem.CanisterContents contents = FluidCanisterItem.contentsOf(canister);
+        if (contents.storedFluidId().isEmpty()) return null;
 
         int capacity = FluidCanisterItem.getCapacity(canister);
         int buckets = contents.amount() / 1000;
@@ -191,11 +164,8 @@ public class FluidCanisterMenu extends AbstractContainerMenu {
     }
 
     public void extractFluid() {
-        ItemStack canister = getCanister();
-        if (canister.isEmpty()) return;
-
-        FluidCanisterItem.CanisterContents contents = canister.get(FluidCanisterItem.CANISTER_CONTENTS.value());
-        if (contents == null || contents.storedFluidId().isEmpty() || contents.amount() < 1000) return;
+        FluidCanisterItem.CanisterContents contents = FluidCanisterItem.contentsOf(getCanister());
+        if (contents.storedFluidId().isEmpty() || contents.amount() < 1000) return;
 
         Player player = playerInventory.player;
         ItemStack bucketToGive = FluidHelper.getBucketForFluid(contents.storedFluidId().get());
@@ -213,9 +183,9 @@ public class FluidCanisterMenu extends AbstractContainerMenu {
 
         if (!bucketRemoved) return;
 
-        canister = getSingleCanister();
+        ItemStack canister = getSingleCanister();
         canister.set(FluidCanisterItem.CANISTER_CONTENTS.value(),
-                new FluidCanisterItem.CanisterContents(contents.storedFluidId(), Math.max(0, contents.amount() - 1000)));
+                new FluidCanisterItem.CanisterContents(contents.storedFluidId(), contents.amount() - 1000));
         if (!player.getInventory().add(bucketToGive)) player.drop(bucketToGive, false);
         playerInventory.setChanged();
         broadcastChanges();
@@ -223,28 +193,43 @@ public class FluidCanisterMenu extends AbstractContainerMenu {
 
     @Override
     public boolean stillValid(Player player) {
-        ItemStack canister = getCanister();
-        return !canister.isEmpty() && canister.getItem() instanceof FluidCanisterItem;
+        return getCanister().getItem() instanceof FluidCanisterItem;
     }
 
     @Override
     public void removed(Player player) {
         super.removed(player);
+        if (player.level().isClientSide()) return;
         ItemStack assigned = assignmentInventory.getStackInSlot(0);
-        if (!assigned.isEmpty()) player.drop(assigned, false);
+        if (!assigned.isEmpty()) player.getInventory().placeItemBackInInventory(assigned);
+    }
+
+    private Slot playerSlot(Inventory inventory, int index, int x, int y) {
+        if (index != canisterSlot) return new Slot(inventory, index, x, y);
+        return new Slot(inventory, index, x, y) {
+            @Override
+            public boolean mayPickup(Player player) {
+                return false;
+            }
+
+            @Override
+            public boolean mayPlace(ItemStack stack) {
+                return false;
+            }
+        };
     }
 
     private void addPlayerInventory(Inventory playerInventory) {
         for (int row = 0; row < 3; row++) {
             for (int col = 0; col < 9; col++) {
-                addSlot(new Slot(playerInventory, col + row * 9 + 9, 8 + col * 18, 70 + row * 18));
+                addSlot(playerSlot(playerInventory, col + row * 9 + 9, 8 + col * 18, 70 + row * 18));
             }
         }
     }
 
     private void addPlayerHotbar(Inventory playerInventory) {
         for (int i = 0; i < 9; i++) {
-            addSlot(new Slot(playerInventory, i, 8 + i * 18, 128));
+            addSlot(playerSlot(playerInventory, i, 8 + i * 18, 128));
         }
     }
 }

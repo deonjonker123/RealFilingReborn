@@ -1,18 +1,12 @@
 package com.misterd.realfilingreborn;
 
-import com.mojang.logging.LogUtils;
-import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.config.ModConfig;
-import net.neoforged.fml.event.config.ModConfigEvent;
 import net.neoforged.neoforge.common.ModConfigSpec;
-import org.slf4j.Logger;
 
 public class Config {
-
-    private static final Logger LOGGER = LogUtils.getLogger();
     private static final ModConfigSpec.Builder COMMON_BUILDER = new ModConfigSpec.Builder();
-    private static ModConfigSpec COMMON_CONFIG;
+    private static final ModConfigSpec COMMON_CONFIG;
 
     private static ModConfigSpec.IntValue FILING_INDEX_BASE_RANGE;
     private static ModConfigSpec.IntValue IRON_RANGE_UPGRADE;
@@ -55,44 +49,19 @@ public class Config {
         COMMON_BUILDER.pop();
     }
 
-    public static int getFilingIndexBaseRange() { return FILING_INDEX_BASE_RANGE.get(); }
-    public static int getIronRangeUpgrade()     { return IRON_RANGE_UPGRADE.get(); }
-    public static int getDiamondRangeUpgrade()  { return DIAMOND_RANGE_UPGRADE.get(); }
-    public static int getNetheriteRangeUpgrade(){ return NETHERITE_RANGE_UPGRADE.get(); }
-
-    private static void validateConfig() {
-        if (getIronRangeUpgrade() <= getFilingIndexBaseRange()) {
-            LOGGER.warn("Iron range upgrade ({}) should be greater than base range ({})", getIronRangeUpgrade(), getFilingIndexBaseRange());
-        }
-        if (getDiamondRangeUpgrade() <= getIronRangeUpgrade()) {
-            LOGGER.warn("Diamond range upgrade ({}) should be greater than iron range ({})", getDiamondRangeUpgrade(), getIronRangeUpgrade());
-        }
-        if (getNetheriteRangeUpgrade() <= getDiamondRangeUpgrade()) {
-            LOGGER.warn("Netherite range upgrade ({}) should be greater than diamond range ({})", getNetheriteRangeUpgrade(), getDiamondRangeUpgrade());
-        }
-        if (getNetheriteRangeUpgrade() > 128) {
-            LOGGER.warn("Netherite range ({}) is very large and may impact server performance!", getNetheriteRangeUpgrade());
-        }
-        if (getNetheriteRangeUpgrade() > 200) {
-            LOGGER.error("Netherite range ({}) is extremely large! This WILL cause severe performance issues on multiplayer servers!", getNetheriteRangeUpgrade());
-        }
+    public static int getFilingIndexBaseRange() {
+        return FILING_INDEX_BASE_RANGE.get();
     }
 
-    @SubscribeEvent
-    public static void onConfigLoad(ModConfigEvent event) {
-        if (event.getConfig().getType() == ModConfig.Type.COMMON) {
-            LOGGER.info("Real Filing Reborn configuration loaded");
-            LOGGER.info("Filing Index Ranges Configuration:");
-            LOGGER.info("  Base Range: {} blocks ({}x{} area)", getFilingIndexBaseRange(), getFilingIndexBaseRange() * 2, getFilingIndexBaseRange() * 2);
-            LOGGER.info("  Iron Upgrade: {} blocks ({}x{} area)", getIronRangeUpgrade(), getIronRangeUpgrade() * 2, getIronRangeUpgrade() * 2);
-            LOGGER.info("  Diamond Upgrade: {} blocks ({}x{} area)", getDiamondRangeUpgrade(), getDiamondRangeUpgrade() * 2, getDiamondRangeUpgrade() * 2);
-            LOGGER.info("  Netherite Upgrade: {} blocks ({}x{} area)", getNetheriteRangeUpgrade(), getNetheriteRangeUpgrade() * 2, getNetheriteRangeUpgrade() * 2);
+    public static int getIronRangeUpgrade() {
+        return IRON_RANGE_UPGRADE.get();
+    }
 
-            int netheriteArea = getNetheriteRangeUpgrade() * 2 * getNetheriteRangeUpgrade() * 2;
-            if (netheriteArea > 65536) {
-                LOGGER.warn("Netherite upgrade covers {} blocks - this is a very large area!", String.format("%,d", netheriteArea));
-            }
-            validateConfig();
-        }
+    public static int getDiamondRangeUpgrade() {
+        return DIAMOND_RANGE_UPGRADE.get();
+    }
+
+    public static int getNetheriteRangeUpgrade() {
+        return NETHERITE_RANGE_UPGRADE.get();
     }
 }
