@@ -14,6 +14,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.TickTask;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Containers;
@@ -36,8 +37,7 @@ import net.neoforged.neoforge.transfer.transaction.TransactionContext;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashMap;
+import java.util.EnumMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -48,8 +48,6 @@ public class FilingCabinetBlockEntity extends BlockEntity implements MenuProvide
     private BlockPos controllerPos = null;
 
     private final int slotCount;
-    private final boolean[] dirtySlots;
-    private boolean anySlotDirty = false;
 
     private final List<ItemStack> overflow = new ArrayList<>();
 
@@ -59,7 +57,7 @@ public class FilingCabinetBlockEntity extends BlockEntity implements MenuProvide
 
     public final CabinetInventory inventory;
 
-    private final Map<Direction, ResourceHandler<ItemResource>> handlers = new HashMap<>();
+    private final Map<Direction, ResourceHandler<ItemResource>> handlers = new EnumMap<>(Direction.class);
 
     public FilingCabinetBlockEntity(BlockPos pos, BlockState blockState) {
         this(typeFor(blockState), pos, blockState);
@@ -68,7 +66,6 @@ public class FilingCabinetBlockEntity extends BlockEntity implements MenuProvide
     public FilingCabinetBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState blockState) {
         super(type, pos, blockState);
         this.slotCount = slotCountOf(blockState);
-        this.dirtySlots = new boolean[slotCount];
         this.inventory = new CabinetInventory(slotCount);
     }
 
@@ -106,13 +103,10 @@ public class FilingCabinetBlockEntity extends BlockEntity implements MenuProvide
         @Override
         protected void onContentsChanged(int index, ItemStack previousContents) {
             setChanged();
-            if (index >= 0 && index < dirtySlots.length) {
-                dirtySlots[index] = true;
-                anySlotDirty = true;
-            }
             if (level == null || level.isClientSide()) return;
-            if (controllerPos != null && level.getBlockEntity(controllerPos) instanceof FilingIndexBlockEntity indexBe) {
-                indexBe.scheduleFlush(getBlockPos());
+            FilingIndexBlockEntity controller = loadedController();
+            if (controller != null && controller.isLinked(getBlockPos())) {
+                controller.scheduleFlush(getBlockPos());
             } else {
                 level.sendBlockUpdated(getBlockPos(), getBlockState(), getBlockState(), 2);
             }
@@ -161,24 +155,13 @@ public class FilingCabinetBlockEntity extends BlockEntity implements MenuProvide
         return handlers.computeIfAbsent(side != null ? side : Direction.UP, s -> new FolderContentsHandler(this));
     }
 
-    public boolean[] consumeDirtySlots() {
-        if (!anySlotDirty) return null;
-        boolean[] snapshot = dirtySlots.clone();
-        Arrays.fill(dirtySlots, false);
-        anySlotDirty = false;
-        return snapshot;
+    @Nullable
+    private FilingIndexBlockEntity loadedController() {
+        if (level == null || controllerPos == null || !level.isLoaded(controllerPos)) return null;
+        return level.getBlockEntity(controllerPos) instanceof FilingIndexBlockEntity index ? index : null;
     }
 
-    public boolean hasAnyDirtySlot() {
-        return anySlotDirty;
-    }
-
-    public void sendUpdatePacket() {
-        if (level != null && !level.isClientSide()) {
-            level.sendBlockUpdated(getBlockPos(), getBlockState(), getBlockState(), 2);
-        }
-    }
-
+    @Override
     public void setControllerPos(BlockPos pos) {
         controllerPos = pos;
         setChanged();
@@ -187,6 +170,7 @@ public class FilingCabinetBlockEntity extends BlockEntity implements MenuProvide
         }
     }
 
+    @Override
     public void clearControllerPos() {
         controllerPos = null;
         setChanged();
@@ -196,12 +180,9 @@ public class FilingCabinetBlockEntity extends BlockEntity implements MenuProvide
     }
 
     @Nullable
+    @Override
     public BlockPos getControllerPos() {
         return controllerPos;
-    }
-
-    public boolean isLinkedToController() {
-        return controllerPos != null;
     }
 
     public boolean registerDepositClick(Player player, long gameTime) {
@@ -244,9 +225,8 @@ public class FilingCabinetBlockEntity extends BlockEntity implements MenuProvide
 
     @Override
     public void preRemoveSideEffects(BlockPos pos, BlockState state) {
-        if (level != null && controllerPos != null && level.getBlockEntity(controllerPos) instanceof FilingIndexBlockEntity index) {
-            index.removeCabinet(pos);
-        }
+        FilingIndexBlockEntity controller = loadedController();
+        if (controller != null) controller.removeCabinet(pos);
         drops();
     }
 
@@ -261,8 +241,10 @@ public class FilingCabinetBlockEntity extends BlockEntity implements MenuProvide
 
     private void validateController() {
         if (isRemoved() || level == null || controllerPos == null || !level.isLoaded(controllerPos)) return;
-        if (!(level.getBlockEntity(controllerPos) instanceof FilingIndexBlockEntity index)
-                || !index.getLinkedCabinets().contains(worldPosition)) {
+        FilingIndexBlockEntity controller = loadedController();
+        if (controller != null && controller.isLinked(worldPosition)) {
+            controller.scheduleFlush(worldPosition);
+        } else {
             clearControllerPos();
         }
     }
@@ -321,12 +303,16 @@ public class FilingCabinetBlockEntity extends BlockEntity implements MenuProvide
         }
     }
 
-    public static boolean swapFolder(ItemStacksResourceHandler inventory, int slot, ItemStack oldFolder, ItemStack newFolder) {
-        try (Transaction tx = Transaction.openRoot()) {
-            if (!swapFolder(inventory, slot, oldFolder, newFolder, tx)) return false;
-            tx.commit();
-            return true;
-        }
+    public static int changeFolder(ItemStacksResourceHandler inventory, int slot, ItemStack folderStack, Identifier itemId, int delta, TransactionContext tx) {
+        if (!(folderStack.getItem() instanceof FilingFolderItem folder)) return 0;
+        FilingFolderItem.FolderContents contents = folderStack.get(FilingFolderItem.FOLDER_CONTENTS.value());
+        if (contents == null || contents.storedItemId().isEmpty() || !contents.storedItemId().get().equals(itemId)) return 0;
+        int moved = delta > 0 ? Math.min(delta, folder.getCapacity() - contents.count()) : Math.min(-delta, contents.count());
+        if (moved <= 0) return 0;
+        ItemStack updated = folderStack.copyWithCount(1);
+        updated.set(FilingFolderItem.FOLDER_CONTENTS.value(),
+                new FilingFolderItem.FolderContents(contents.storedItemId(), contents.count() + (delta > 0 ? moved : -moved)));
+        return swapFolder(inventory, slot, folderStack, updated, tx) ? moved : 0;
     }
 
     private static class FolderContentsHandler implements ResourceHandler<ItemResource> {
@@ -382,25 +368,13 @@ public class FilingCabinetBlockEntity extends BlockEntity implements MenuProvide
         @Override
         public int insert(int index, ItemResource resource, int amount, TransactionContext transaction) {
             if (amount <= 0 || index < 0 || index >= cabinet.slotCount || !accepts(index, resource)) return 0;
-            ItemStack folderStack = cabinet.getStack(index);
-            FilingFolderItem.FolderContents contents = contents(index);
-            int toAdd = Math.min(amount, FilingFolderItem.getCapacity(folderStack) - contents.count());
-            if (toAdd <= 0) return 0;
-            ItemStack updated = folderStack.copyWithCount(1);
-            updated.set(FilingFolderItem.FOLDER_CONTENTS.value(), new FilingFolderItem.FolderContents(contents.storedItemId(), contents.count() + toAdd));
-            return swapFolder(cabinet.inventory, index, folderStack, updated, transaction) ? toAdd : 0;
+            return changeFolder(cabinet.inventory, index, cabinet.getStack(index), BuiltInRegistries.ITEM.getKey(resource.getItem()), amount, transaction);
         }
 
         @Override
         public int extract(int index, ItemResource resource, int amount, TransactionContext transaction) {
             if (amount <= 0 || index < 0 || index >= cabinet.slotCount || !accepts(index, resource)) return 0;
-            ItemStack folderStack = cabinet.getStack(index);
-            FilingFolderItem.FolderContents contents = contents(index);
-            int toExtract = Math.min(amount, contents.count());
-            if (toExtract <= 0) return 0;
-            ItemStack updated = folderStack.copyWithCount(1);
-            updated.set(FilingFolderItem.FOLDER_CONTENTS.value(), new FilingFolderItem.FolderContents(contents.storedItemId(), contents.count() - toExtract));
-            return swapFolder(cabinet.inventory, index, folderStack, updated, transaction) ? toExtract : 0;
+            return changeFolder(cabinet.inventory, index, cabinet.getStack(index), BuiltInRegistries.ITEM.getKey(resource.getItem()), -amount, transaction);
         }
     }
 }

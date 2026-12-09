@@ -6,6 +6,7 @@ import net.minecraft.world.item.BucketItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.material.FlowingFluid;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.Fluids;
 
@@ -65,8 +66,11 @@ public class FluidHelper {
     }
 
     public static Identifier getStillFluid(Identifier fluidId) {
-        String path = fluidId.getPath();
-        return path.startsWith("flowing_") ? Identifier.fromNamespaceAndPath(fluidId.getNamespace(), path.substring(8)) : fluidId;
+        if (getFluidFromId(fluidId) instanceof FlowingFluid flowing) {
+            Identifier sourceId = getFluidId(flowing.getSource());
+            if (sourceId != null) return sourceId;
+        }
+        return fluidId;
     }
 
     public static String formatAmount(int amount) {

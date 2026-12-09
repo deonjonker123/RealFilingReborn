@@ -1,6 +1,5 @@
 package com.misterd.realfilingreborn.block.custom;
 
-import com.misterd.realfilingreborn.blockentity.custom.FilingCabinetBlockEntity;
 import com.misterd.realfilingreborn.blockentity.custom.FilingIndexBlockEntity;
 import com.misterd.realfilingreborn.component.RFRDataComponents;
 import com.misterd.realfilingreborn.component.custom.LedgerData;
@@ -10,9 +9,7 @@ import com.mojang.serialization.MapCodec;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
@@ -40,15 +37,11 @@ import net.minecraft.world.level.block.state.properties.EnumProperty;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
-import net.neoforged.neoforge.transfer.item.ItemResource;
 import net.neoforged.neoforge.transfer.ResourceHandler;
+import net.neoforged.neoforge.transfer.item.ItemResource;
 import net.neoforged.neoforge.transfer.transaction.Transaction;
 
 import javax.annotation.Nullable;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Optional;
-import java.util.Set;
 
 public class FilingIndexBlock extends BaseEntityBlock {
     public static final EnumProperty<Direction> FACING = HorizontalDirectionalBlock.FACING;
@@ -99,17 +92,6 @@ public class FilingIndexBlock extends BaseEntityBlock {
         }
     }
 
-    public static void updateConnectedState(Level level, BlockPos pos) {
-        if (level.isClientSide()) return;
-        BlockState currentState = level.getBlockState(pos);
-        if (!(currentState.getBlock() instanceof FilingIndexBlock)) return;
-        if (!(level.getBlockEntity(pos) instanceof FilingIndexBlockEntity index)) return;
-        boolean hasConnections = index.getLinkedCabinetCount() > 0;
-        if (hasConnections != currentState.getValue(CONNECTED)) {
-            level.setBlock(pos, currentState.setValue(CONNECTED, hasConnections), 3);
-        }
-    }
-
     @Override
     protected void affectNeighborsAfterRemoval(BlockState state, ServerLevel level, BlockPos pos, boolean movedByPiston) {
         clearControllerFromNearbyLedgers(level, pos);
@@ -146,17 +128,14 @@ public class FilingIndexBlock extends BaseEntityBlock {
     @Override
     protected InteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos, Player player, InteractionHand hand, BlockHitResult hitResult) {
         if (level.isClientSide()) return InteractionResult.SUCCESS;
-        if (!(level.getBlockEntity(pos) instanceof FilingIndexBlockEntity index))
-            return InteractionResult.FAIL;
+        if (!(level.getBlockEntity(pos) instanceof FilingIndexBlockEntity index)) return InteractionResult.FAIL;
 
         if (player.isCrouching()) {
-            openMenu(index, (ServerPlayer) player, pos, level);
+            openMenu(index, (ServerPlayer) player, pos);
             return InteractionResult.SUCCESS;
         }
 
-        ItemStack heldItem = player.getItemInHand(hand);
-        depositItem(player, hand, heldItem, index, level, pos);
-
+        depositItem(player, hand, player.getItemInHand(hand), index, level, pos);
         return InteractionResult.SUCCESS;
     }
 
@@ -197,7 +176,7 @@ public class FilingIndexBlock extends BaseEntityBlock {
         }
     }
 
-    private void openMenu(FilingIndexBlockEntity index, ServerPlayer player, BlockPos pos, Level level) {
+    private void openMenu(FilingIndexBlockEntity index, ServerPlayer player, BlockPos pos) {
         player.openMenu(new SimpleMenuProvider(index, Component.translatable("menu.realfilingreborn.filing_index")), pos);
     }
 }

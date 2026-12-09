@@ -42,8 +42,8 @@ public class FilingFolderMenu extends AbstractContainerMenu {
                 if (FilingFolderItem.hasSignificantNBT(stack)) return false;
                 ItemStack folder = getFolder();
                 if (folder.isEmpty()) return true;
-                FilingFolderItem.FolderContents contents = folder.get(FilingFolderItem.FOLDER_CONTENTS.value());
-                if (contents == null || contents.storedItemId().isEmpty()) return true;
+                FilingFolderItem.FolderContents contents = FilingFolderItem.contentsOf(folder);
+                if (contents.storedItemId().isEmpty()) return true;
                 return contents.storedItemId().get().equals(BuiltInRegistries.ITEM.getKey(stack.getItem()));
             }
 
@@ -62,20 +62,21 @@ public class FilingFolderMenu extends AbstractContainerMenu {
         return playerInventory.getItem(folderSlot);
     }
 
+    private void giveToFreeSlot(ItemStack stack) {
+        Player player = playerInventory.player;
+        if (stack.isEmpty() || player.level().isClientSide()) return;
+        int free = playerInventory.getFreeSlot();
+        if (free >= 0) playerInventory.setItem(free, stack);
+        else player.drop(stack, false);
+    }
+
     private ItemStack getSingleFolder() {
         ItemStack stack = getFolder();
         if (stack.getCount() <= 1) return stack;
-
         ItemStack remainder = stack.copyWithCount(stack.getCount() - 1);
         ItemStack single = stack.copyWithCount(1);
         playerInventory.setItem(folderSlot, single);
-
-        Player player = playerInventory.player;
-        if (!player.level().isClientSide()) {
-            int free = playerInventory.getFreeSlot();
-            if (free >= 0) playerInventory.setItem(free, remainder);
-            else player.drop(remainder, false);
-        }
+        giveToFreeSlot(remainder);
         return single;
     }
 
@@ -88,20 +89,16 @@ public class FilingFolderMenu extends AbstractContainerMenu {
         ItemStack assignedItem = res.toStack(assignmentInventory.getAmountAsInt(0));
         if (assignedItem.isEmpty()) return;
 
-        FilingFolderItem.FolderContents currentContents = folder.get(FilingFolderItem.FOLDER_CONTENTS.value());
+        FilingFolderItem.FolderContents currentContents = FilingFolderItem.contentsOf(folder);
 
-        if (currentContents == null || currentContents.storedItemId().isEmpty()) {
-            int remainderCount = folder.getCount() - 1;
-            ItemStack remainder = remainderCount > 0 ? folder.copyWithCount(remainderCount) : ItemStack.EMPTY;
-
+        if (currentContents.storedItemId().isEmpty()) {
+            ItemStack remainder = folder.getCount() > 1 ? folder.copyWithCount(folder.getCount() - 1) : ItemStack.EMPTY;
             ItemStack singleFolder = folder.copyWithCount(1);
             Identifier itemId = BuiltInRegistries.ITEM.getKey(assignedItem.getItem());
             singleFolder.set(FilingFolderItem.FOLDER_CONTENTS.value(),
                     new FilingFolderItem.FolderContents(Optional.of(itemId), assignedItem.getCount()));
             playerInventory.setItem(folderSlot, singleFolder);
-
-            if (!remainder.isEmpty() && !playerInventory.player.level().isClientSide())
-                playerInventory.player.drop(remainder, false);
+            giveToFreeSlot(remainder);
 
             try (Transaction tx = Transaction.openRoot()) {
                 assignmentInventory.extract(0, res, assignmentInventory.getAmountAsInt(0), tx);
@@ -112,7 +109,7 @@ public class FilingFolderMenu extends AbstractContainerMenu {
             Identifier placedId = BuiltInRegistries.ITEM.getKey(assignedItem.getItem());
             if (!existingId.equals(placedId)) return;
 
-            int capacity = ((FilingFolderItem) folder.getItem()).getCapacity();
+            int capacity = FilingFolderItem.getCapacity(folder);
             int toAdd = Math.min(assignedItem.getCount(), capacity - currentContents.count());
             if (toAdd <= 0) return;
 
@@ -149,8 +146,8 @@ public class FilingFolderMenu extends AbstractContainerMenu {
     public Component getAssignedItemText() {
         ItemStack folder = getFolder();
         if (folder.isEmpty()) return null;
-        FilingFolderItem.FolderContents contents = folder.get(FilingFolderItem.FOLDER_CONTENTS.value());
-        if (contents == null || contents.storedItemId().isEmpty()) return null;
+        FilingFolderItem.FolderContents contents = FilingFolderItem.contentsOf(folder);
+        if (contents.storedItemId().isEmpty()) return null;
         Item item = BuiltInRegistries.ITEM.getValue(contents.storedItemId().get());
         return Component.translatable("gui.realfilingreborn.assigned_item",
                 new ItemStack(item).getHoverName().copy().withStyle(ChatFormatting.DARK_GRAY));
@@ -159,9 +156,9 @@ public class FilingFolderMenu extends AbstractContainerMenu {
     public Component getCurrentCountText() {
         ItemStack folder = getFolder();
         if (folder.isEmpty()) return null;
-        FilingFolderItem.FolderContents contents = folder.get(FilingFolderItem.FOLDER_CONTENTS.value());
-        if (contents == null || contents.storedItemId().isEmpty()) return null;
-        int capacity = ((FilingFolderItem) folder.getItem()).getCapacity();
+        FilingFolderItem.FolderContents contents = FilingFolderItem.contentsOf(folder);
+        if (contents.storedItemId().isEmpty()) return null;
+        int capacity = FilingFolderItem.getCapacity(folder);
         return Component.translatable("gui.realfilingreborn.current_item_count",
                 String.format("%,d ", contents.count()) + "/" + String.format("%,d", capacity)).withStyle(ChatFormatting.DARK_GRAY);
     }
@@ -169,12 +166,10 @@ public class FilingFolderMenu extends AbstractContainerMenu {
     public void extractItems() {
         ItemStack folder = getFolder();
         if (folder.isEmpty()) return;
-        FilingFolderItem.FolderContents contents = folder.get(FilingFolderItem.FOLDER_CONTENTS.value());
-        if (contents == null || contents.storedItemId().isEmpty() || contents.count() <= 0) return;
-        Identifier itemId = contents.storedItemId().get();
-        Item item = BuiltInRegistries.ITEM.getValue(itemId);
-        ItemStack dummy = new ItemStack(item);
-        int extractAmount = Math.min(contents.count(), item.getMaxStackSize(dummy));
+        FilingFolderItem.FolderContents contents = FilingFolderItem.contentsOf(folder);
+        if (contents.storedItemId().isEmpty() || contents.count() <= 0) return;
+        Item item = BuiltInRegistries.ITEM.getValue(contents.storedItemId().get());
+        int extractAmount = Math.min(contents.count(), item.getMaxStackSize(new ItemStack(item)));
         if (extractAmount <= 0) return;
         folder = getSingleFolder();
         ItemStack extracted = new ItemStack(item, extractAmount);
@@ -188,29 +183,38 @@ public class FilingFolderMenu extends AbstractContainerMenu {
 
     @Override
     public boolean stillValid(Player player) {
-        ItemStack folder = getFolder();
-        return !folder.isEmpty() && folder.getItem() instanceof FilingFolderItem;
+        return getFolder().getItem() instanceof FilingFolderItem;
     }
 
     @Override
     public void removed(Player player) {
         super.removed(player);
+        if (player.level().isClientSide()) return;
         ItemResource res = assignmentInventory.getResource(0);
-        if (!res.isEmpty()) {
-            ItemStack leftover = res.toStack(assignmentInventory.getAmountAsInt(0));
-            if (!leftover.isEmpty()) player.drop(leftover, false);
-        }
+        if (res.isEmpty()) return;
+        ItemStack leftover = res.toStack(assignmentInventory.getAmountAsInt(0));
+        if (!leftover.isEmpty() && !player.getInventory().add(leftover)) player.drop(leftover, false);
+    }
+
+    private Slot playerSlot(Inventory inv, int index, int x, int y) {
+        if (index != folderSlot) return new Slot(inv, index, x, y);
+        return new Slot(inv, index, x, y) {
+            @Override
+            public boolean mayPickup(Player player) {
+                return false;
+            }
+        };
     }
 
     private void addPlayerInventory(Inventory inv) {
         for (int row = 0; row < 3; row++)
             for (int col = 0; col < 9; col++)
-                addSlot(new Slot(inv, col + row * 9 + 9, 8 + col * 18, 70 + row * 18));
+                addSlot(playerSlot(inv, col + row * 9 + 9, 8 + col * 18, 70 + row * 18));
     }
 
     private void addPlayerHotbar(Inventory inv) {
         for (int i = 0; i < 9; i++)
-            addSlot(new Slot(inv, i, 8 + i * 18, 128));
+            addSlot(playerSlot(inv, i, 8 + i * 18, 128));
     }
 
     private class AssignmentSlot extends Slot {

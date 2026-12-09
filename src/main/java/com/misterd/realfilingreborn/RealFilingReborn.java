@@ -4,34 +4,32 @@ import com.misterd.realfilingreborn.block.RFRBlocks;
 import com.misterd.realfilingreborn.blockentity.RFRBlockEntities;
 import com.misterd.realfilingreborn.client.ber.FilingCabinetBlockEntityRenderer;
 import com.misterd.realfilingreborn.client.ber.FluidCabinetBlockEntityRenderer;
-import com.misterd.realfilingreborn.gui.custom.FluidCabinetScreen;
-import com.misterd.realfilingreborn.gui.custom.FluidCanisterScreen;
-import com.misterd.realfilingreborn.item.custom.FluidCanisterItem;
 import com.misterd.realfilingreborn.component.RFRDataComponents;
 import com.misterd.realfilingreborn.gui.RFRMenuTypes;
-import com.misterd.realfilingreborn.gui.custom.*;
+import com.misterd.realfilingreborn.gui.custom.FilingCabinetScreen;
+import com.misterd.realfilingreborn.gui.custom.FilingFolderScreen;
+import com.misterd.realfilingreborn.gui.custom.FilingIndexScreen;
+import com.misterd.realfilingreborn.gui.custom.FluidCabinetScreen;
+import com.misterd.realfilingreborn.gui.custom.FluidCanisterScreen;
 import com.misterd.realfilingreborn.item.RFRCreativeTab;
 import com.misterd.realfilingreborn.item.RFRItems;
 import com.misterd.realfilingreborn.item.custom.FilingFolderItem;
+import com.misterd.realfilingreborn.item.custom.FluidCanisterItem;
 import com.misterd.realfilingreborn.recipe.RFRRecipes;
 import net.neoforged.api.distmarker.Dist;
-import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.neoforge.client.event.EntityRenderersEvent;
-import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
-
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.ModContainer;
-import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
 
 @Mod(RealFilingReborn.MODID)
 public class RealFilingReborn {
     public static final String MODID = "realfilingreborn";
 
     public RealFilingReborn(IEventBus modEventBus, ModContainer modContainer) {
-        modEventBus.addListener(this::commonSetup);
-
         RFRBlocks.register(modEventBus);
         RFRItems.register(modEventBus);
         RFRCreativeTab.register(modEventBus);
@@ -44,9 +42,6 @@ public class RealFilingReborn {
         FluidCanisterItem.DATA_COMPONENTS.register(modEventBus);
 
         Config.register(modContainer);
-    }
-
-    private void commonSetup(FMLCommonSetupEvent event) {
     }
 
     @EventBusSubscriber(modid = MODID, value = Dist.CLIENT)

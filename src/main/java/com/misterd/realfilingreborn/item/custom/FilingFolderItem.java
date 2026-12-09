@@ -13,12 +13,12 @@ import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.SimpleMenuProvider;
-import net.minecraft.world.entity.player.Player;
-import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.entity.SlotAccess;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.ClickAction;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
@@ -82,7 +82,6 @@ public class FilingFolderItem extends Item {
     public FilingFolderItem(FolderTier tier, Properties properties) {
         super(properties);
         this.tier = tier;
-        properties.component(FOLDER_CONTENTS.value(), new FolderContents(Optional.empty(), 0));
     }
 
     public int getCapacity() {
@@ -94,6 +93,10 @@ public class FilingFolderItem extends Item {
             return folder.getCapacity();
         }
         return FolderTier.BASE.getCapacity();
+    }
+
+    public static FolderContents contentsOf(ItemStack stack) {
+        return stack.getOrDefault(FOLDER_CONTENTS.value(), FolderContents.EMPTY);
     }
 
     public static boolean hasSignificantNBT(ItemStack stack) {
@@ -142,39 +145,15 @@ public class FilingFolderItem extends Item {
 
         if (folderStack.getCount() > 1) {
             ItemStack singleFolder = folderStack.copyWithCount(1);
-            FolderContents contents = singleFolder.getOrDefault(FOLDER_CONTENTS.value(), new FolderContents(Optional.empty(), 0));
-            boolean stored = storeItems(player, singleFolder, offhand, contents);
-            if (stored) {
+            if (storeItems(player, singleFolder, offhand, contentsOf(singleFolder))) {
                 folderStack.shrink(1);
                 if (!player.getInventory().add(singleFolder)) player.drop(singleFolder, false);
             }
             return InteractionResult.SUCCESS;
         }
 
-        FolderContents contents = folderStack.getOrDefault(FOLDER_CONTENTS.value(), new FolderContents(Optional.empty(), 0));
-        folderStack.set(FOLDER_CONTENTS.value(), contents);
-        storeItems(player, folderStack, offhand, contents);
+        storeItems(player, folderStack, offhand, contentsOf(folderStack));
         return InteractionResult.SUCCESS;
-    }
-
-    private void extractItems(Player player, ItemStack folderStack, FolderContents contents) {
-        if (contents == null || contents.storedItemId().isEmpty() || contents.count() <= 0) {
-            player.sendOverlayMessage(Component.translatable("message.realfilingreborn.folder_empty").withStyle(ChatFormatting.GOLD));
-            return;
-        }
-
-        Identifier itemId = contents.storedItemId().get();
-        Item item = BuiltInRegistries.ITEM.getValue(itemId);
-        ItemStack dummy = new ItemStack(item);
-        int extractAmount = Math.min(Math.min(contents.count(), item.getMaxStackSize(dummy)), 64);
-        ItemStack extracted = new ItemStack(item, extractAmount);
-
-        folderStack.set(FOLDER_CONTENTS.value(),
-                new FolderContents(contents.storedItemId(), Math.max(0, contents.count() - extractAmount)));
-
-        if (!player.getInventory().add(extracted)) {
-            player.drop(extracted, false);
-        }
     }
 
     private boolean storeItems(Player player, ItemStack folderStack, ItemStack itemToStore, FolderContents contents) {
@@ -207,8 +186,7 @@ public class FilingFolderItem extends Item {
             return false;
         }
 
-        folderStack.set(FOLDER_CONTENTS.value(),
-                new FolderContents(Optional.of(effectiveItemId), contents.count() + toAdd));
+        folderStack.set(FOLDER_CONTENTS.value(), new FolderContents(Optional.of(effectiveItemId), contents.count() + toAdd));
         itemToStore.shrink(toAdd);
         return true;
     }
@@ -224,7 +202,7 @@ public class FilingFolderItem extends Item {
             return true;
         }
 
-        FolderContents contents = folderStack.getOrDefault(FOLDER_CONTENTS.value(), new FolderContents(Optional.empty(), 0));
+        FolderContents contents = contentsOf(folderStack);
         Identifier carriedId = BuiltInRegistries.ITEM.getKey(carried.getItem());
         if (contents.storedItemId().isPresent() && !contents.storedItemId().get().equals(carriedId)) {
             if (server) {
@@ -294,5 +272,7 @@ public class FilingFolderItem extends Item {
         super.appendHoverText(stack, context, display, adder, flag);
     }
 
-    public record FolderContents(Optional<Identifier> storedItemId, int count) {}
+    public record FolderContents(Optional<Identifier> storedItemId, int count) {
+        public static final FolderContents EMPTY = new FolderContents(Optional.empty(), 0);
+    }
 }

@@ -16,30 +16,25 @@ import net.neoforged.neoforge.transfer.transaction.TransactionContext;
 import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicReference;
 
 public class FilingIndexFluidHandler implements ResourceHandler<FluidResource> {
     private record Tank(Identifier fluidId, int amount, int capacity) {}
 
     private final FilingIndexBlockEntity indexEntity;
-    private final AtomicReference<List<Tank>> snapshotRef = new AtomicReference<>(List.of());
+    private List<Tank> snapshot = List.of();
 
     public FilingIndexFluidHandler(FilingIndexBlockEntity indexEntity) {
         this.indexEntity = indexEntity;
         refreshSnapshot();
     }
 
-    private Level level() {
-        return indexEntity.getLevel();
-    }
-
     private List<FluidCabinetBlockEntity> linkedFluidCabinets() {
         List<FluidCabinetBlockEntity> cabinets = new ArrayList<>();
-        Level level = level();
+        Level level = indexEntity.getLevel();
         if (level == null) return cabinets;
         for (BlockPos pos : indexEntity.getLinkedCabinets()) {
-            if (!indexEntity.isInRange(pos) || !level.isLoaded(pos)) continue;
-            if (level.getBlockEntity(pos) instanceof FluidCabinetBlockEntity cabinet && cabinet.isLinkedToController()) {
+            if (!level.isLoaded(pos) || !indexEntity.isInRange(pos)) continue;
+            if (level.getBlockEntity(pos) instanceof FluidCabinetBlockEntity cabinet && indexEntity.owns(cabinet)) {
                 cabinets.add(cabinet);
             }
         }
@@ -57,7 +52,7 @@ public class FilingIndexFluidHandler implements ResourceHandler<FluidResource> {
                 tanks.add(new Tank(contents.storedFluidId().get(), contents.amount(), item.getCapacity()));
             }
         }
-        snapshotRef.set(List.copyOf(tanks));
+        snapshot = List.copyOf(tanks);
     }
 
     @Nullable
@@ -68,27 +63,24 @@ public class FilingIndexFluidHandler implements ResourceHandler<FluidResource> {
 
     @Override
     public int size() {
-        return Math.max(snapshotRef.get().size(), 1);
+        return Math.max(snapshot.size(), 1);
     }
 
     @Override
     public FluidResource getResource(int index) {
-        List<Tank> snap = snapshotRef.get();
-        if (index < 0 || index >= snap.size()) return FluidResource.EMPTY;
-        Fluid fluid = FluidHelper.getFluidFromId(snap.get(index).fluidId());
+        if (index < 0 || index >= snapshot.size()) return FluidResource.EMPTY;
+        Fluid fluid = FluidHelper.getFluidFromId(snapshot.get(index).fluidId());
         return FluidHelper.isValidFluid(fluid) ? FluidResource.of(fluid) : FluidResource.EMPTY;
     }
 
     @Override
     public long getAmountAsLong(int index) {
-        List<Tank> snap = snapshotRef.get();
-        return index < 0 || index >= snap.size() ? 0 : snap.get(index).amount();
+        return index < 0 || index >= snapshot.size() ? 0 : snapshot.get(index).amount();
     }
 
     @Override
     public long getCapacityAsLong(int index, FluidResource resource) {
-        List<Tank> snap = snapshotRef.get();
-        return index < 0 || index >= snap.size() ? 0 : snap.get(index).capacity();
+        return index < 0 || index >= snapshot.size() ? 0 : snapshot.get(index).capacity();
     }
 
     @Override

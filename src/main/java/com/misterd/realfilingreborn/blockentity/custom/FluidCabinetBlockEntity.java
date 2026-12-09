@@ -36,7 +36,7 @@ import net.neoforged.neoforge.transfer.transaction.Transaction;
 import net.neoforged.neoforge.transfer.transaction.TransactionContext;
 
 import javax.annotation.Nullable;
-import java.util.HashMap;
+import java.util.EnumMap;
 import java.util.Map;
 import java.util.Optional;
 
@@ -61,14 +61,15 @@ public class FluidCabinetBlockEntity extends BlockEntity implements MenuProvider
         protected void onContentsChanged(int index, ItemStack previousContents) {
             setChanged();
             if (level == null || level.isClientSide()) return;
-            if (controllerPos != null && level.getBlockEntity(controllerPos) instanceof FilingIndexBlockEntity index2) {
-                index2.scheduleFlush(getBlockPos());
+            FilingIndexBlockEntity controller = loadedController();
+            if (controller != null && controller.isLinked(getBlockPos())) {
+                controller.scheduleFlush(getBlockPos());
             }
             level.sendBlockUpdated(getBlockPos(), getBlockState(), getBlockState(), 2);
         }
     };
 
-    private final Map<Direction, ResourceHandler<FluidResource>> fluidHandlers = new HashMap<>();
+    private final Map<Direction, ResourceHandler<FluidResource>> fluidHandlers = new EnumMap<>(Direction.class);
 
     public FluidCabinetBlockEntity(BlockPos pos, BlockState blockState) {
         super(RFRBlockEntities.FLUID_CABINET_BE.get(), pos, blockState);
@@ -98,6 +99,12 @@ public class FluidCabinetBlockEntity extends BlockEntity implements MenuProvider
         return fluidHandlers.computeIfAbsent(side != null ? side : Direction.UP, s -> new CanisterTanks(this));
     }
 
+    @Nullable
+    private FilingIndexBlockEntity loadedController() {
+        if (level == null || controllerPos == null || !level.isLoaded(controllerPos)) return null;
+        return level.getBlockEntity(controllerPos) instanceof FilingIndexBlockEntity index ? index : null;
+    }
+
     public void drops() {
         SimpleContainer inv = new SimpleContainer(inventory.size());
         for (int i = 0; i < inventory.size(); i++) {
@@ -108,9 +115,8 @@ public class FluidCabinetBlockEntity extends BlockEntity implements MenuProvider
 
     @Override
     public void preRemoveSideEffects(BlockPos pos, BlockState state) {
-        if (level != null && controllerPos != null && level.getBlockEntity(controllerPos) instanceof FilingIndexBlockEntity index) {
-            index.removeCabinet(pos);
-        }
+        FilingIndexBlockEntity controller = loadedController();
+        if (controller != null) controller.removeCabinet(pos);
         drops();
     }
 
@@ -125,8 +131,10 @@ public class FluidCabinetBlockEntity extends BlockEntity implements MenuProvider
 
     private void validateController() {
         if (isRemoved() || level == null || controllerPos == null || !level.isLoaded(controllerPos)) return;
-        if (!(level.getBlockEntity(controllerPos) instanceof FilingIndexBlockEntity index)
-                || !index.getLinkedCabinets().contains(worldPosition)) {
+        FilingIndexBlockEntity controller = loadedController();
+        if (controller != null && controller.isLinked(worldPosition)) {
+            controller.scheduleFlush(worldPosition);
+        } else {
             clearControllerPos();
         }
     }

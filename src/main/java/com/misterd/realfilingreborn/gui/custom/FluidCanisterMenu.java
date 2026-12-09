@@ -172,22 +172,32 @@ public class FluidCanisterMenu extends AbstractContainerMenu {
     @Override
     public void removed(Player player) {
         super.removed(player);
+        if (player.level().isClientSide()) return;
         ItemResource res = assignmentInventory.getResource(0);
-        if (!res.isEmpty()) {
-            ItemStack leftover = res.toStack(assignmentInventory.getAmountAsInt(0));
-            if (!player.getInventory().add(leftover)) player.drop(leftover, false);
-        }
+        if (res.isEmpty()) return;
+        ItemStack leftover = res.toStack(assignmentInventory.getAmountAsInt(0));
+        if (!leftover.isEmpty() && !player.getInventory().add(leftover)) player.drop(leftover, false);
+    }
+
+    private Slot playerSlot(Inventory inv, int index, int x, int y) {
+        if (index != canisterSlot) return new Slot(inv, index, x, y);
+        return new Slot(inv, index, x, y) {
+            @Override
+            public boolean mayPickup(Player player) {
+                return false;
+            }
+        };
     }
 
     private void addPlayerInventory(Inventory inv) {
         for (int row = 0; row < 3; row++)
             for (int col = 0; col < 9; col++)
-                addSlot(new Slot(inv, col + row * 9 + 9, 8 + col * 18, 70 + row * 18));
+                addSlot(playerSlot(inv, col + row * 9 + 9, 8 + col * 18, 70 + row * 18));
     }
 
     private void addPlayerHotbar(Inventory inv) {
         for (int i = 0; i < 9; i++)
-            addSlot(new Slot(inv, i, 8 + i * 18, 128));
+            addSlot(playerSlot(inv, i, 8 + i * 18, 128));
     }
 
     private class AssignmentSlot extends Slot {

@@ -1,10 +1,10 @@
 package com.misterd.realfilingreborn.item.custom;
 
 import com.misterd.realfilingreborn.block.custom.FilingCabinetBlock;
-import com.misterd.realfilingreborn.block.custom.FluidCabinetBlock;
 import com.misterd.realfilingreborn.block.custom.FilingIndexBlock;
-import com.misterd.realfilingreborn.blockentity.custom.LinkableCabinet;
+import com.misterd.realfilingreborn.block.custom.FluidCabinetBlock;
 import com.misterd.realfilingreborn.blockentity.custom.FilingIndexBlockEntity;
+import com.misterd.realfilingreborn.blockentity.custom.LinkableCabinet;
 import com.misterd.realfilingreborn.component.RFRDataComponents;
 import com.misterd.realfilingreborn.component.custom.LedgerData;
 import net.minecraft.ChatFormatting;
@@ -19,11 +19,9 @@ import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.item.component.TooltipDisplay;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.Block;
 
-import java.util.LinkedHashSet;
-import java.util.Set;
+import javax.annotation.Nullable;
 import java.util.function.Consumer;
 
 public class LedgerItem extends Item {
@@ -36,62 +34,36 @@ public class LedgerItem extends Item {
 
     @Override
     public InteractionResult use(Level level, Player player, InteractionHand hand) {
-        ItemStack stack = player.getItemInHand(hand);
-
-        if (player.isShiftKeyDown()) {
-            toggleOperationMode(stack, player);
-        } else {
-            toggleSelectionMode(stack, player);
+        if (!level.isClientSide()) {
+            ItemStack stack = player.getItemInHand(hand);
+            if (player.isShiftKeyDown()) toggleOperationMode(stack, player);
+            else toggleSelectionMode(stack, player);
         }
-
         return InteractionResult.SUCCESS;
     }
 
     @Override
     public InteractionResult useOn(UseOnContext context) {
+        Player player = context.getPlayer();
+        if (player == null || !player.isShiftKeyDown()) return InteractionResult.PASS;
+
         Level level = context.getLevel();
         BlockPos pos = context.getClickedPos();
-        Player player = context.getPlayer();
-        if (player == null) return InteractionResult.FAIL;
+        Block block = level.getBlockState(pos).getBlock();
+        boolean isIndex = block instanceof FilingIndexBlock;
+        boolean isCabinet = block instanceof FilingCabinetBlock || block instanceof FluidCabinetBlock;
+        if (!isIndex && !isCabinet) return InteractionResult.PASS;
+        if (level.isClientSide()) return InteractionResult.SUCCESS;
 
         ItemStack stack = context.getItemInHand();
-        BlockState state = level.getBlockState(pos);
-        LedgerData data = getData(stack);
-
-        if (state.getBlock() instanceof FilingIndexBlock && player.isShiftKeyDown()) {
+        if (isIndex) {
             selectController(stack, pos, player);
-            return InteractionResult.SUCCESS;
+        } else if (getData(stack).selectionMode() == LedgerData.SelectionMode.SINGLE) {
+            handleSingleCabinetAction(level, pos, stack, player);
+        } else {
+            handleMultiCabinetAction(level, pos, stack, player);
         }
-
-        boolean isAnyCabinet = state.getBlock() instanceof FilingCabinetBlock || state.getBlock() instanceof FluidCabinetBlock;
-
-        if (isAnyCabinet && player.isShiftKeyDown()) {
-            if (data.selectionMode() == LedgerData.SelectionMode.SINGLE) {
-                handleSingleCabinetAction(level, pos, stack, player);
-            } else {
-                handleMultiCabinetAction(level, pos, stack, player);
-            }
-            return InteractionResult.SUCCESS;
-        }
-
-        return InteractionResult.PASS;
-    }
-
-    private BlockPos getControllerPos(BlockEntity be) {
-        if (be instanceof LinkableCabinet e) return e.getControllerPos();
-        return null;
-    }
-
-    private void setControllerPos(BlockEntity be, BlockPos pos) {
-        if (be instanceof LinkableCabinet e) e.setControllerPos(pos);
-    }
-
-    private void clearControllerPos(BlockEntity be) {
-        if (be instanceof LinkableCabinet e) e.clearControllerPos();
-    }
-
-    private boolean isSupportedCabinet(BlockEntity be) {
-        return be instanceof LinkableCabinet;
+        return InteractionResult.SUCCESS;
     }
 
     private LedgerData getData(ItemStack stack) {
@@ -102,15 +74,34 @@ public class LedgerItem extends Item {
         stack.set(RFRDataComponents.LEDGER_DATA.get(), data);
     }
 
+    @Nullable
+    private FilingIndexBlockEntity loadedIndex(Level level, @Nullable BlockPos pos) {
+        if (pos == null || !level.isLoaded(pos)) return null;
+        return level.getBlockEntity(pos) instanceof FilingIndexBlockEntity index ? index : null;
+    }
+
+    private void link(Level level, LinkableCabinet cabinet, BlockPos cabinetPos, FilingIndexBlockEntity index) {
+        BlockPos old = cabinet.getControllerPos();
+        if (old != null && !old.equals(index.getBlockPos())) {
+            FilingIndexBlockEntity oldIndex = loadedIndex(level, old);
+            if (oldIndex != null) oldIndex.removeCabinet(cabinetPos);
+        }
+        cabinet.setControllerPos(index.getBlockPos());
+        index.addCabinet(cabinetPos);
+    }
+
+    private void unlink(Level level, LinkableCabinet cabinet, BlockPos cabinetPos) {
+        FilingIndexBlockEntity oldIndex = loadedIndex(level, cabinet.getControllerPos());
+        cabinet.clearControllerPos();
+        if (oldIndex != null) oldIndex.removeCabinet(cabinetPos);
+    }
+
     private void toggleOperationMode(ItemStack stack, Player player) {
         LedgerData data = getData(stack);
-
         LedgerData.OperationMode newMode = data.operationMode() == LedgerData.OperationMode.ADD
                 ? LedgerData.OperationMode.REMOVE
                 : LedgerData.OperationMode.ADD;
-
         setData(stack, data.withOperationMode(newMode));
-
         player.sendOverlayMessage(Component.translatable(
                 newMode == LedgerData.OperationMode.ADD
                         ? "item.realfilingreborn.ledger.mode.add"
@@ -120,13 +111,10 @@ public class LedgerItem extends Item {
 
     private void toggleSelectionMode(ItemStack stack, Player player) {
         LedgerData data = getData(stack);
-
         LedgerData.SelectionMode newMode = data.selectionMode() == LedgerData.SelectionMode.SINGLE
                 ? LedgerData.SelectionMode.MULTI
                 : LedgerData.SelectionMode.SINGLE;
-
         setData(stack, data.withSelectionMode(newMode));
-
         player.sendOverlayMessage(Component.translatable(
                 newMode == LedgerData.SelectionMode.SINGLE
                         ? "item.realfilingreborn.ledger.selection.single"
@@ -135,10 +123,7 @@ public class LedgerItem extends Item {
     }
 
     private void selectController(ItemStack stack, BlockPos pos, Player player) {
-        LedgerData data = getData(stack);
-
-        setData(stack, data.withSelectedController(pos).withFirstMultiPos(null));
-
+        setData(stack, getData(stack).withSelectedController(pos).withFirstMultiPos(null));
         player.sendOverlayMessage(Component.translatable(
                 "item.realfilingreborn.ledger.controller.selected",
                 pos.getX(), pos.getY(), pos.getZ()
@@ -146,56 +131,46 @@ public class LedgerItem extends Item {
     }
 
     private void handleSingleCabinetAction(Level level, BlockPos cabinetPos, ItemStack stack, Player player) {
-        if (level.isClientSide()) return;
-
+        if (!(level.getBlockEntity(cabinetPos) instanceof LinkableCabinet cabinet)) return;
         LedgerData data = getData(stack);
 
-        if (data.selectedController() == null) {
-            player.sendOverlayMessage(Component.translatable("item.realfilingreborn.ledger.error.no_controller"));
-            return;
-        }
-
-        BlockEntity controllerBE = level.getBlockEntity(data.selectedController());
-        if (!(controllerBE instanceof FilingIndexBlockEntity index)) {
-            player.sendOverlayMessage(Component.translatable("item.realfilingreborn.ledger.error.no_controller"));
-            return;
-        }
-
-        BlockEntity cabinetBE = level.getBlockEntity(cabinetPos);
-        if (!isSupportedCabinet(cabinetBE)) return;
-
-        if (data.operationMode() == LedgerData.OperationMode.ADD) {
-            setControllerPos(cabinetBE, data.selectedController());
-            index.addCabinet(cabinetPos);
-            player.sendOverlayMessage(Component.translatable("item.realfilingreborn.ledger.cabinet.linked"));
-        } else {
-            clearControllerPos(cabinetBE);
-            index.removeCabinet(cabinetPos);
+        if (data.operationMode() == LedgerData.OperationMode.REMOVE) {
+            unlink(level, cabinet, cabinetPos);
             player.sendOverlayMessage(Component.translatable("item.realfilingreborn.ledger.cabinet.unlinked"));
+            return;
         }
+
+        FilingIndexBlockEntity index = loadedIndex(level, data.selectedController());
+        if (index == null) {
+            player.sendOverlayMessage(Component.translatable("item.realfilingreborn.ledger.error.no_controller"));
+            return;
+        }
+        if (!index.isInRange(cabinetPos)) {
+            player.sendOverlayMessage(Component.translatable("item.realfilingreborn.ledger.cabinet.out_of_range"));
+            return;
+        }
+        link(level, cabinet, cabinetPos, index);
+        player.sendOverlayMessage(Component.translatable("item.realfilingreborn.ledger.cabinet.linked"));
     }
 
     private void handleMultiCabinetAction(Level level, BlockPos pos, ItemStack stack, Player player) {
-        if (level.isClientSide()) return;
-
         LedgerData data = getData(stack);
-
         if (data.firstMultiPos() == null) {
             setData(stack, data.withFirstMultiPos(pos));
             player.sendOverlayMessage(Component.translatable(
                     "item.realfilingreborn.ledger.multi.start",
                     pos.getX(), pos.getY(), pos.getZ()
             ));
-        } else {
-            processMultiSelection(level, data.firstMultiPos(), pos, stack, player);
-            setData(stack, data.withFirstMultiPos(null));
+            return;
         }
+        processMultiSelection(level, data.firstMultiPos(), pos, data, player);
+        setData(stack, data.withFirstMultiPos(null));
     }
 
-    private void processMultiSelection(Level level, BlockPos pos1, BlockPos pos2, ItemStack stack, Player player) {
-        LedgerData data = getData(stack);
-
-        if (data.selectedController() == null && data.operationMode() == LedgerData.OperationMode.ADD) {
+    private void processMultiSelection(Level level, BlockPos pos1, BlockPos pos2, LedgerData data, Player player) {
+        boolean adding = data.operationMode() == LedgerData.OperationMode.ADD;
+        FilingIndexBlockEntity index = loadedIndex(level, data.selectedController());
+        if (adding && index == null) {
             player.sendOverlayMessage(Component.translatable("item.realfilingreborn.ledger.error.no_controller"));
             return;
         }
@@ -207,67 +182,25 @@ public class LedgerItem extends Item {
         int minZ = Math.min(pos1.getZ(), pos2.getZ());
         int maxZ = Math.min(Math.max(pos1.getZ(), pos2.getZ()), minZ + MAX_SELECTION_DIMENSION);
 
-        FilingIndexBlockEntity index = null;
-        if (data.selectedController() != null &&
-                level.getBlockEntity(data.selectedController()) instanceof FilingIndexBlockEntity be) {
-            index = be;
-        }
-
-        Set<BlockPos> cabinetsToAdd = new LinkedHashSet<>();
-        int processedCount = 0;
-
-        for (int x = minX; x <= maxX && processedCount < MAX_SELECTION_SIZE; x++) {
-            for (int y = minY; y <= maxY && processedCount < MAX_SELECTION_SIZE; y++) {
-                for (int z = minZ; z <= maxZ && processedCount < MAX_SELECTION_SIZE; z++) {
-                    BlockPos currentPos = new BlockPos(x, y, z);
-                    BlockEntity be = level.getBlockEntity(currentPos);
-                    if (!isSupportedCabinet(be)) continue;
-
-                    if (data.operationMode() == LedgerData.OperationMode.ADD) {
-                        if (index == null) continue;
-                        if (!isInRange(data.selectedController(), currentPos,
-                                getControllerRange(level, data.selectedController()))) continue;
-
-                        setControllerPos(be, data.selectedController());
-                        cabinetsToAdd.add(currentPos);
-                    } else {
-                        BlockPos oldController = getControllerPos(be);
-                        clearControllerPos(be);
-
-                        if (oldController != null &&
-                                level.getBlockEntity(oldController) instanceof FilingIndexBlockEntity oldIndex) {
-                            oldIndex.removeCabinet(currentPos);
-                        }
-                    }
-
-                    processedCount++;
-                }
+        int processed = 0;
+        for (BlockPos cursor : BlockPos.betweenClosed(minX, minY, minZ, maxX, maxY, maxZ)) {
+            if (processed >= MAX_SELECTION_SIZE) break;
+            if (!level.isLoaded(cursor)) continue;
+            if (!(level.getBlockEntity(cursor) instanceof LinkableCabinet cabinet)) continue;
+            BlockPos current = cursor.immutable();
+            if (adding) {
+                if (!index.isInRange(current)) continue;
+                link(level, cabinet, current, index);
+            } else {
+                unlink(level, cabinet, current);
             }
-        }
-
-        if (index != null) {
-            for (BlockPos pos : cabinetsToAdd) {
-                index.addCabinet(pos);
-            }
+            processed++;
         }
 
         player.sendOverlayMessage(Component.translatable(
-                data.operationMode() == LedgerData.OperationMode.ADD
-                        ? "item.realfilingreborn.ledger.multi.linked"
-                        : "item.realfilingreborn.ledger.multi.unlinked",
-                processedCount
+                adding ? "item.realfilingreborn.ledger.multi.linked" : "item.realfilingreborn.ledger.multi.unlinked",
+                processed
         ));
-    }
-
-    private int getControllerRange(Level level, BlockPos controllerPos) {
-        if (level.getBlockEntity(controllerPos) instanceof FilingIndexBlockEntity index) {
-            return index.getRange();
-        }
-        return 8;
-    }
-
-    private boolean isInRange(BlockPos controllerPos, BlockPos cabinetPos, int range) {
-        return controllerPos.distSqr(cabinetPos) <= (double) range * range;
     }
 
     @Override
@@ -293,9 +226,7 @@ public class LedgerItem extends Item {
                     c.getX(), c.getY(), c.getZ()
             ).withStyle(ChatFormatting.YELLOW));
         } else {
-            adder.accept(Component.translatable(
-                    "item.realfilingreborn.ledger.tooltip.controller.none"
-            ).withStyle(ChatFormatting.GRAY));
+            adder.accept(Component.translatable("item.realfilingreborn.ledger.tooltip.controller.none").withStyle(ChatFormatting.GRAY));
         }
 
         if (data.firstMultiPos() != null) {
